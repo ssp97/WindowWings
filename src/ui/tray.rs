@@ -27,6 +27,7 @@ pub const CMD_OPEN_FLYOUT: u32 = 2003;
 pub const CMD_OPEN_EDITOR: u32 = 2004;
 pub const CMD_OPEN_SETTINGS: u32 = 2005;
 pub const CMD_STOP_ALL_SHARING: u32 = 2006;
+pub const CMD_RESTART_ADMIN: u32 = 2007;
 pub const CMD_EXIT: u32 = 2009;
 pub const CMD_LAYOUT_BASE: u32 = 2100;
 pub const CMD_SHARE_ZONE_BASE: u32 = 0x10000;
@@ -36,20 +37,22 @@ pub struct TrayController {
     hwnd: HWND,
     icon: Option<HICON>,
     installed: bool,
+    elevated: bool,
 }
 
 impl TrayController {
-    pub fn new(hwnd: HWND) -> Self {
+    pub fn new(hwnd: HWND, elevated: bool) -> Self {
         Self {
             hwnd,
             icon: None,
             installed: false,
+            elevated,
         }
     }
 
     pub fn install(&mut self, state: &AppState, accent_rgb: u32) {
         let icon = create_dynamic_tray_icon(state.active, !state.shared_zones.is_empty(), accent_rgb);
-        let tip = build_tooltip(state);
+        let tip = build_tooltip(state, self.elevated);
         let mut nid = make_nid(self.hwnd, icon, &tip);
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &mut nid).as_bool() {
@@ -69,7 +72,7 @@ impl TrayController {
             return;
         }
         let icon = create_dynamic_tray_icon(state.active, !state.shared_zones.is_empty(), accent_rgb);
-        let tip = build_tooltip(state);
+        let tip = build_tooltip(state, self.elevated);
         let mut nid = make_nid(self.hwnd, icon, &tip);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &mut nid);
@@ -105,8 +108,12 @@ impl TrayController {
         self.hwnd
     }
 
+    pub fn elevated(&self) -> bool {
+        self.elevated
+    }
+
     /// Show native Win32 tray context menu and return selected command ID (0 if dismissed).
-    pub fn show_context_menu(hwnd: HWND, state: &AppState) -> u32 {
+    pub fn show_context_menu(hwnd: HWND, state: &AppState, elevated: bool) -> u32 {
         let s = Strings::new(state.appearance.language);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
@@ -233,6 +240,14 @@ impl TrayController {
             add_item(menu, CMD_OPEN_EDITOR, s.edit_layout(), false);
             add_item(menu, CMD_OPEN_SETTINGS, s.settings(), false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if !elevated {
+                add_item(
+                    menu,
+                    CMD_RESTART_ADMIN,
+                    s.pick("以管理员身份重启…", "Restart as administrator…"),
+                    false,
+                );
+            }
             add_item(menu, CMD_EXIT, s.pick("退出 SplitSpace", "Exit SplitSpace"), false);
 
             let mut pt = POINT::default();
@@ -259,8 +274,13 @@ impl Drop for TrayController {
     }
 }
 
-fn build_tooltip(state: &AppState) -> String {
+fn build_tooltip(state: &AppState, elevated: bool) -> String {
     let s = Strings::new(state.appearance.language);
+    let title = if elevated {
+        s.pick("SplitSpace（管理员）", "SplitSpace (Administrator)")
+    } else {
+        s.app_name()
+    };
     let status = if state.active {
         s.status_active()
     } else {
@@ -268,15 +288,14 @@ fn build_tooltip(state: &AppState) -> String {
     };
     if state.sharing_error {
         format!(
-            "SplitSpace · {}",
+            "{title} · {}",
             s.pick("区域共享失败", "Region sharing failed")
         )
     } else if state.shared_zones.is_empty() {
-        format!("SplitSpace · {}", status)
+        format!("{title} · {status}")
     } else {
         format!(
-            "SplitSpace · {} · {} {}",
-            status,
+            "{title} · {status} · {} {}",
             s.sharing_badge(),
             state.shared_zones.len()
         )

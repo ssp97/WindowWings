@@ -1,14 +1,16 @@
 use std::cell::RefCell;
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, Error, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED,
+    ERROR_TIMEOUT, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -19,15 +21,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
-    GetMessageW, IsWindowVisible, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IDC_SIZENS, IDC_SIZEWE, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetClientRect, GetMessageW, IsWindowVisible, LoadCursorW, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENS, IDC_SIZEWE, IDYES, MB_DEFBUTTON2,
+    MB_ICONERROR, MB_ICONWARNING, MB_YESNO, MSG, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
@@ -48,6 +51,7 @@ use crate::ui::overlay::OverlayManager;
 use crate::ui::preferences::{
     diagnostics_path, log_error, normalize_monitor_layouts, set_launch_on_login, SettingsStore,
 };
+use crate::ui::privilege::{is_elevated, restart_as_administrator, restart_enforcement};
 use crate::ui::settings::{
     render_settings_frame, SettingsAction, SettingsView, SETTINGS_DEFAULT_H, SETTINGS_DEFAULT_W,
 };
@@ -55,8 +59,8 @@ use crate::ui::sharing::{SharingManager, CAPTURE_TIMER};
 use crate::ui::theme::{apply_window_dwm_theme, resolve_palette, ThemePalette};
 use crate::ui::tray::{
     TrayController, CMD_EXIT, CMD_LAYOUT_BASE, CMD_OPEN_EDITOR, CMD_OPEN_FLYOUT, CMD_OPEN_SETTINGS,
-    CMD_SHARE_ZONE_BASE, CMD_STOP_ALL_SHARING, CMD_TOGGLE_ACTIVE, CMD_TOGGLE_BORDERS,
-    SHARE_ZONES_PER_MONITOR, WM_TRAY_ICON,
+    CMD_RESTART_ADMIN, CMD_SHARE_ZONE_BASE, CMD_STOP_ALL_SHARING, CMD_TOGGLE_ACTIVE,
+    CMD_TOGGLE_BORDERS, SHARE_ZONES_PER_MONITOR, WM_TRAY_ICON,
 };
 use crate::ui::window_manager::{
     foreground_monitor, Direction, WindowManager, DRAG_TIMER, PLACEMENT_TIMER,
@@ -69,11 +73,55 @@ const CLASS_EDITOR: PCWSTR = w!("SplitSpaceEditor");
 const CLASS_SETTINGS: PCWSTR = w!("SplitSpaceSettings");
 const WM_SHOW_FLYOUT: u32 = WM_APP + 11;
 
-struct Instance(HANDLE);
+struct Instance {
+    handle: HANDLE,
+    owned: bool,
+}
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
+        unsafe {
+            if self.owned {
+                let _ = ReleaseMutex(self.handle);
+            }
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+impl Instance {
+    fn acquire(restarting: bool) -> windows::core::Result<Option<Self>> {
+        let show_existing = || unsafe {
+            FindWindowW(CLASS_TRAY_HOST, None)
+                .and_then(|hwnd| PostMessageW(hwnd, WM_SHOW_FLYOUT, WPARAM(0), LPARAM(0)))
+                .is_ok()
+        };
+        let handle = match unsafe { CreateMutexW(None, true, w!("Local\\SplitSpace.Instance")) } {
+            Ok(handle) => handle,
+            Err(err) if !restarting && err.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) => {
+                // An elevated instance can own a mutex normal processes cannot open.
+                return if show_existing() { Ok(None) } else { Err(err) };
+            }
+            Err(err) => return Err(err),
+        };
+        let mut instance = Self {
+            handle,
+            owned: unsafe { GetLastError() } != ERROR_ALREADY_EXISTS,
+        };
+        if !instance.owned {
+            if !restarting {
+                show_existing();
+                return Ok(None);
+            }
+            match unsafe { WaitForSingleObject(handle, 10_000) } {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => instance.owned = true,
+                WAIT_TIMEOUT => {
+                    return Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)))
+                }
+                _ => return Err(Error::from_win32()),
+            }
+        }
+        Ok(Some(instance))
     }
 }
 
@@ -220,26 +268,32 @@ pub(super) fn handle_window_event(event: u32, hwnd: HWND) -> bool {
 }
 
 pub fn run() -> windows::core::Result<()> {
-    let _instance = unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\SplitSpace.Instance"))?;
-        let existing = GetLastError() == ERROR_ALREADY_EXISTS;
-        let instance = Instance(handle);
-        if existing {
-            if let Ok(hwnd) = FindWindowW(CLASS_TRAY_HOST, None) {
-                let _ = PostMessageW(hwnd, WM_SHOW_FLYOUT, WPARAM(0), LPARAM(0));
-            }
-            return Ok(());
-        }
+    let elevated = is_elevated();
+    let restart_active = restart_enforcement().filter(|_| elevated);
+    let Some(_instance) = Instance::acquire(restart_active.is_some())? else {
+        return Ok(());
+    };
+    unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         RoInitialize(RO_INIT_SINGLETHREADED)?;
-        instance
-    };
+    }
     let _apartment = RuntimeApartment;
 
-    let d2d = D2dContext::new()?;
     let monitors = enumerate_monitors();
     let mut state = AppState::new(monitors);
     let preferences = SettingsStore::load(&mut state);
+    if let Some(active) = restart_active {
+        state.active = active;
+    }
+    if !elevated && state.general.run_as_administrator {
+        match restart_as_administrator(HWND::default(), state.active) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {}
+            Err(err) => log_error("Requesting administrator permissions on startup", &err),
+        }
+    }
+
+    let d2d = D2dContext::new()?;
     if state.general.launch_on_login {
         if let Err(err) = set_launch_on_login(true) {
             log_error("Updating the login startup command", &err);
@@ -267,7 +321,15 @@ pub fn run() -> windows::core::Result<()> {
         )?
     };
 
-    let mut tray = TrayController::new(tray_host);
+    if elevated {
+        // Ordinary launches can show the running instance through this one message.
+        if let Err(err) =
+            unsafe { ChangeWindowMessageFilterEx(tray_host, WM_SHOW_FLYOUT, MSGFLT_ALLOW, None) }
+        {
+            log_error("Allowing the flyout activation message", &err);
+        }
+    }
+    let mut tray = TrayController::new(tray_host, elevated);
     tray.install(&state, palette.accent_rgb);
 
     let flyout_hwnd = create_flyout_window(hinstance)?;
@@ -684,6 +746,52 @@ fn request_exit() {
     }
 }
 
+fn restart_elevated() {
+    let Some((owner, active, busy, language)) = with_app(|app| {
+        (
+            app.tray.hwnd(),
+            app.state.active,
+            !app.state.shared_zones.is_empty()
+                || app.editor_view.as_ref().is_some_and(|editor| editor.dirty),
+            app.state.appearance.language,
+        )
+    }) else {
+        return;
+    };
+    let s = Strings::new(language);
+    if busy {
+        let text = HSTRING::from(s.pick(
+            "重启会结束正在进行的区域共享，并丢弃未保存的布局编辑。是否继续？",
+            "Restarting will end active region sharing and discard unsaved layout edits. Continue?",
+        ));
+        if unsafe {
+            MessageBoxW(
+                owner,
+                &text,
+                w!("SplitSpace"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            )
+        } != IDYES
+        {
+            return;
+        }
+    }
+    match restart_as_administrator(owner, active) {
+        Ok(()) => request_exit(),
+        Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {}
+        Err(err) => {
+            log_error("Restarting as administrator", &err);
+            let text = HSTRING::from(s.pick(
+                "无法以管理员身份重启。",
+                "Could not restart as administrator.",
+            ));
+            unsafe {
+                MessageBoxW(owner, &text, w!("SplitSpace"), MB_ICONERROR);
+            }
+        }
+    }
+}
+
 // =========================================================================
 // Tray Host Window Proc
 // =========================================================================
@@ -744,9 +852,10 @@ unsafe extern "system" fn tray_host_proc(
                 toggle_flyout();
             } else if ev == WM_RBUTTONUP {
                 // Clone state and drop borrow BEFORE TrackPopupMenuEx runs its modal loop
-                let snapshot = with_app(|app| (app.tray.hwnd(), app.state.clone()));
-                if let Some((tray_hwnd, state_copy)) = snapshot {
-                    let cmd = TrayController::show_context_menu(tray_hwnd, &state_copy);
+                let snapshot =
+                    with_app(|app| (app.tray.hwnd(), app.tray.elevated(), app.state.clone()));
+                if let Some((tray_hwnd, elevated, state_copy)) = snapshot {
+                    let cmd = TrayController::show_context_menu(tray_hwnd, &state_copy, elevated);
                     if cmd != 0 {
                         handle_tray_command(cmd);
                     }
@@ -862,6 +971,7 @@ fn handle_tray_command(cmd: u32) {
         CMD_OPEN_FLYOUT => show_flyout(),
         CMD_OPEN_EDITOR => open_editor_window(),
         CMD_OPEN_SETTINGS => open_settings_window(),
+        CMD_RESTART_ADMIN => restart_elevated(),
         CMD_EXIT => request_exit(),
         CMD_TOGGLE_ACTIVE => {
             with_app_mut(|app| app.state.active = !app.state.active);
@@ -1606,6 +1716,9 @@ fn handle_settings_action(action: SettingsAction) {
                     Ok(()) => app.state.general.launch_on_login = enabled,
                     Err(err) => log_error("Changing Windows login startup", &err),
                 }
+            }
+            SettingsAction::ToggleRunAsAdministrator => {
+                app.state.general.run_as_administrator = !app.state.general.run_as_administrator;
             }
             SettingsAction::ToggleEnableOnStartup => {
                 app.state.general.enable_on_startup = !app.state.general.enable_on_startup;

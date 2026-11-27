@@ -7,6 +7,7 @@ pub mod hotkeys;
 pub mod monitors;
 pub mod overlay;
 pub mod preferences;
+mod privilege;
 pub mod settings;
 pub mod sharing;
 pub mod theme;

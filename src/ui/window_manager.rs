@@ -222,10 +222,18 @@ impl WindowInfo {
         }
     }
 
-    fn chromium_caption(self) -> bool {
+    fn class_name(self) -> String {
         let mut name = [0u16; 64];
         let len = unsafe { GetClassNameW(self.hwnd, &mut name) } as usize;
-        String::from_utf16_lossy(&name[..len]).starts_with("Chrome_WidgetWin_")
+        String::from_utf16_lossy(&name[..len])
+    }
+
+    fn is_borderless_fullscreen(self, monitor: PixelRect) -> bool {
+        // RemoteApp draws a server-side window into this local proxy. Resizing
+        // the proxy alone can clip the surface instead of resizing its content.
+        !self.caption
+            && (covers(self.visible, monitor) || covers(self.outer, monitor))
+            && self.class_name() != "RAIL_WINDOW"
     }
 }
 
@@ -723,7 +731,7 @@ impl WindowManager {
         if let Some((info, index, target)) = caption_target(state, hwnd) {
             // Chromium can replace a native maximized window's size with the
             // monitor working area during a later Windows frame relayout.
-            let mode = if info.chromium_caption() {
+            let mode = if info.class_name().starts_with("Chrome_WidgetWin_") {
                 Mode::Caption
             } else {
                 Mode::Maximized
@@ -937,8 +945,7 @@ impl WindowManager {
         };
         let current_index = monitor_for_rect(&state.monitors, info.visible);
         let monitor = &state.monitors[current_index];
-        let fullscreen = !info.caption
-            && (covers(info.visible, monitor.full_rect) || covers(info.outer, monitor.full_rect));
+        let fullscreen = info.is_borderless_fullscreen(monitor.full_rect);
 
         if let Some(mut entry) = self.restricted.remove(&hwnd.0) {
             let reconfigure = std::mem::take(&mut entry.reconfigure_on_show) || reconfigure;
@@ -1065,7 +1072,7 @@ impl WindowManager {
             return;
         };
         let current = &state.monitors[index];
-        let fullscreen = !info.caption && covers(info.visible, current.full_rect);
+        let fullscreen = info.is_borderless_fullscreen(current.full_rect);
         if self.restricted.contains_key(&info.hwnd.0) || info.maximized || fullscreen {
             let monitor = &state.monitors[target_monitor];
             let mode = if fullscreen {

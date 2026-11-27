@@ -215,6 +215,8 @@ pub struct GeneralPrefs {
     pub minimize_to_tray_on_close: bool,
     pub start_minimized: bool,
     pub launch_on_login: bool,
+    #[serde(default)]
+    pub run_as_administrator: bool,
     pub enable_on_startup: bool,
     pub maximize_uses_pre_position: bool,
     pub f11_uses_cursor_zone: bool,
@@ -310,6 +312,7 @@ impl AppState {
                 minimize_to_tray_on_close: true,
                 start_minimized: false,
                 launch_on_login: false,
+                run_as_administrator: false,
                 enable_on_startup: true,
                 maximize_uses_pre_position: true,
                 f11_uses_cursor_zone: true,

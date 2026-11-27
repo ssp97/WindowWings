@@ -356,6 +356,25 @@ mod tests {
     use crate::model::layout::ZoneRect;
 
     #[test]
+    fn administrator_startup_is_opt_in_and_persists() {
+        let mut state = AppState::new(Vec::new());
+        let config = Config::snapshot(&state, BTreeMap::new());
+        assert!(!config.general.run_as_administrator);
+
+        let mut json = serde_json::to_value(config).unwrap();
+        let general = json["general"].as_object_mut().unwrap();
+        general.remove("run_as_administrator");
+        let legacy: Config = serde_json::from_value(json.clone()).unwrap();
+        assert!(!legacy.general.run_as_administrator);
+
+        json["general"]["run_as_administrator"] = serde_json::Value::Bool(true);
+        let enabled: Config = serde_json::from_value(json).unwrap();
+        enabled.apply(&mut state);
+        let saved = Config::snapshot(&state, BTreeMap::new());
+        assert!(saved.general.run_as_administrator);
+    }
+
+    #[test]
     fn settings_reject_layouts_with_overlaps_or_out_of_range_edges() {
         let mut layout = Layout::builtin_presets().remove(1);
         assert!(valid_layout(&layout));

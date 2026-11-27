@@ -26,6 +26,7 @@ pub enum SettingsAction {
     ToggleMinimizeOnClose,
     ToggleStartMinimized,
     ToggleLaunchOnLogin,
+    ToggleRunAsAdministrator,
     ToggleEnableOnStartup,
     ToggleMaximizePrePos,
     ToggleF11CursorZone,
@@ -323,6 +324,19 @@ impl SettingsView {
             s.pick("写入当前用户启动项 HKCU\\...\\Run（与自动启用限制独立）", "Register in HKCU\\...\\Run (independent of auto-enable)"),
             state.general.launch_on_login,
             SettingsAction::ToggleLaunchOnLogin,
+        );
+        *y += self.draw_toggle_row(
+            p,
+            x,
+            *y,
+            w,
+            s.pick("启动时以管理员身份运行", "Run as administrator on startup"),
+            s.pick(
+                "下次启动时请求 Windows 权限，用于管理任务管理器等窗口",
+                "Request Windows permission to manage elevated windows on launch",
+            ),
+            state.general.run_as_administrator,
+            SettingsAction::ToggleRunAsAdministrator,
         );
         *y += self.draw_toggle_row(
             p,

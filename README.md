@@ -6,6 +6,10 @@ SplitSpace 是一个用 Rust 开发的 Windows 桌面工具。它把显示器划
 
 完整的 Windows 版本、浏览器全屏和会议软件兼容性验收项见[开发路线图](docs/roadmap.md)。
 
+如需分区管理任务管理器或其他以管理员身份运行的应用，请右键单击 SplitSpace 托盘图标，选择「以管理员身份重启」，并确认 Windows 提示。
+
+也可以在「设置 → 常规」开启「启动时以管理员身份运行」。后续启动时会请求 Windows 权限，取消提示后仍可用普通权限运行。
+
 ## 本地构建
 
 使用 Rust 1.84 或更新版本的 Windows MSVC 工具链，并安装 MSVC 链接器和 Windows SDK。
