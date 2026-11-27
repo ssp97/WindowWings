@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::i18n::Strings;
-use crate::model::state::AppState;
+use crate::model::state::{AppState, HotkeyAction};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 1001;
@@ -29,7 +29,8 @@ pub const CMD_OPEN_SETTINGS: u32 = 2005;
 pub const CMD_STOP_ALL_SHARING: u32 = 2006;
 pub const CMD_EXIT: u32 = 2009;
 pub const CMD_LAYOUT_BASE: u32 = 2100;
-pub const CMD_SHARE_ZONE_BASE: u32 = 2300;
+pub const CMD_SHARE_ZONE_BASE: u32 = 0x10000;
+pub const SHARE_ZONES_PER_MONITOR: u32 = 256;
 
 pub struct TrayController {
     hwnd: HWND,
@@ -126,14 +127,28 @@ impl TrayController {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
             let active_label = if state.active {
-                s.pick("窗口限制：运行中 (Ctrl+Alt+R)", "Zone Enforcement: Active (Ctrl+Alt+R)")
+                s.pick("窗口限制：运行中", "Zone Enforcement: Active")
             } else {
-                s.pick("窗口限制：已暂停 (Ctrl+Alt+R)", "Zone Enforcement: Paused (Ctrl+Alt+R)")
+                s.pick("窗口限制：已暂停", "Zone Enforcement: Paused")
             };
-            add_item(menu, CMD_TOGGLE_ACTIVE, active_label, state.active);
-
-            let border_label = s.pick("显示区域边框 (Ctrl+Alt+Z)", "Show Zone Borders (Ctrl+Alt+Z)");
-            add_item(menu, CMD_TOGGLE_BORDERS, border_label, state.show_borders);
+            let hotkey_label = |title: &str, action| {
+                state
+                    .hotkey_label(action)
+                    .map_or_else(|| title.to_owned(), |key| format!("{title}\t{key}"))
+            };
+            add_item(
+                menu,
+                CMD_TOGGLE_ACTIVE,
+                &hotkey_label(active_label, HotkeyAction::ToggleActive),
+                state.active,
+            );
+            let border_label = s.pick("显示区域边框", "Show Zone Borders");
+            add_item(
+                menu,
+                CMD_TOGGLE_BORDERS,
+                &hotkey_label(border_label, HotkeyAction::ToggleBorders),
+                state.show_borders,
+            );
 
             // Layout submenu for currently selected monitor
             if let Ok(layout_menu) = CreatePopupMenu() {
@@ -159,21 +174,33 @@ impl TrayController {
 
             // Region sharing submenu
             if let Ok(share_menu) = CreatePopupMenu() {
-                let cur_mon = state.selected_monitor();
-                let layout = state.layout_by_id(&cur_mon.layout_id);
-                for (zi, _) in layout.zones.iter().enumerate() {
-                    let shared = state.is_zone_shared(&cur_mon.id, zi);
-                    let label = if zi < 3 {
-                        format!(
-                            "{} {} (Ctrl+Alt+{})",
-                            s.pick("区域", "Zone"),
-                            zi + 1,
-                            zi + 1
-                        )
+                for (index, monitor) in state.monitors.iter().enumerate() {
+                    let submenu = if state.monitors.len() == 1 {
+                        share_menu
                     } else {
-                        format!("{} {}", s.pick("区域", "Zone"), zi + 1)
+                        let Ok(submenu) = CreatePopupMenu() else {
+                            continue;
+                        };
+                        let title = HSTRING::from(&monitor.friendly_name);
+                        let _ = AppendMenuW(share_menu, MF_POPUP, submenu.0 as usize, &title);
+                        submenu
                     };
-                    add_item(share_menu, CMD_SHARE_ZONE_BASE + zi as u32, &label, shared);
+                    let layout = state.layout_by_id(&monitor.layout_id);
+                    for (zone, _) in layout.zones.iter().enumerate() {
+                        let mut label = format!("{} {}", s.pick("区域", "Zone"), zone + 1);
+                        if let Some(action) = HotkeyAction::SHARE.get(zone) {
+                            label = hotkey_label(&label, *action);
+                        }
+                        let command = CMD_SHARE_ZONE_BASE
+                            + index as u32 * SHARE_ZONES_PER_MONITOR
+                            + zone as u32;
+                        add_item(
+                            submenu,
+                            command,
+                            &label,
+                            state.is_zone_shared(&monitor.id, zone),
+                        );
+                    }
                 }
                 if !state.shared_zones.is_empty() {
                     let _ = AppendMenuW(share_menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -239,7 +266,12 @@ fn build_tooltip(state: &AppState) -> String {
     } else {
         s.status_paused()
     };
-    if state.shared_zones.is_empty() {
+    if state.sharing_error {
+        format!(
+            "SplitSpace · {}",
+            s.pick("区域共享失败", "Region sharing failed")
+        )
+    } else if state.shared_zones.is_empty() {
         format!("SplitSpace · {}", status)
     } else {
         format!(

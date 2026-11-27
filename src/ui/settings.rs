@@ -1,7 +1,5 @@
 use crate::model::i18n::{Language, Strings};
-use crate::model::state::{
-    AccentPreset, AppState, CaptureBackend, HotkeyAction, KeyCombo, ThemeMode,
-};
+use crate::model::state::{AccentPreset, AppState, CaptureBackend, HotkeyAction, ThemeMode};
 use crate::ui::d2d::{
     para_align_center, text_align_center, text_align_left, CursorKind, D2dContext, HitRegion,
     Painter, RectF,
@@ -45,6 +43,7 @@ pub enum SettingsAction {
     SetCaptureBackend(CaptureBackend),
     ToggleShowLocalBadge,
     ToggleExcludeFromCapture,
+    EditMirrorTitle,
     StopShareSession(String, usize),
     StopAllSharing,
     // Appearance
@@ -58,6 +57,7 @@ pub enum SettingsAction {
     ToggleAutoCheckUpdate,
     ToggleAutoDownloadUpdate,
     CheckUpdateNow,
+    OpenDiagnostics,
 }
 
 pub struct SettingsView {
@@ -65,6 +65,7 @@ pub struct SettingsView {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub recording_hotkey: Option<HotkeyAction>,
+    pub mirror_title_draft: Option<String>,
     pub hits: Vec<HitRegion<SettingsAction>>,
     pub hovered: Option<SettingsAction>,
 }
@@ -76,6 +77,7 @@ impl SettingsView {
             scroll_y: 0.0,
             max_scroll: 0.0,
             recording_hotkey: None,
+            mirror_title_draft: None,
             hits: Vec::new(),
             hovered: None,
         }
@@ -92,44 +94,6 @@ impl SettingsView {
 
     pub fn scroll(&mut self, delta_dip: f32) {
         self.scroll_y = (self.scroll_y - delta_dip).clamp(0.0, self.max_scroll.max(0.0));
-    }
-
-    /// Capture a keypress while recording a hotkey. Returns true if consumed.
-    pub fn handle_key_capture(
-        &mut self,
-        vk: u32,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        win: bool,
-        state: &mut AppState,
-    ) -> bool {
-        let Some(action) = self.recording_hotkey else {
-            return false;
-        };
-        // Escape cancels recording
-        if vk == 0x1B {
-            self.recording_hotkey = None;
-            return true;
-        }
-        // Ignore pure modifier keys
-        if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5) {
-            return true;
-        }
-        // Require at least one modifier for global hotkeys
-        if !(ctrl || alt || shift || win) {
-            return true;
-        }
-        let combo = KeyCombo {
-            ctrl,
-            alt,
-            shift,
-            win,
-            vk,
-        };
-        let _ = state.rebind_hotkey(action, combo);
-        self.recording_hotkey = None;
-        true
     }
 
     pub fn render(&mut self, p: &Painter, state: &AppState, width: f32, height: f32) {
@@ -793,6 +757,67 @@ impl SettingsView {
             SettingsAction::ToggleExcludeFromCapture,
         );
 
+        let title = RectF::new(x, *y, w, 58.0);
+        p.draw_card(title);
+        p.draw_text(
+            s.pick("镜像窗口标题前缀", "Mirror window title prefix"),
+            RectF::new(x + 14.0, *y + 8.0, w - 28.0, 18.0),
+            &p.d2d.fonts.caption,
+            p.palette.text_secondary,
+            text_align_left(),
+            para_align_center(),
+        );
+        let editing = self.mirror_title_draft.is_some();
+        let mut prefix = self
+            .mirror_title_draft
+            .as_ref()
+            .unwrap_or(&state.sharing.mirror_title_prefix)
+            .clone();
+        if editing {
+            prefix.push('▏');
+        }
+        p.draw_text(
+            &prefix,
+            RectF::new(x + 14.0, *y + 27.0, w - 168.0, 22.0),
+            &p.d2d.fonts.body,
+            p.palette.text_primary,
+            text_align_left(),
+            para_align_center(),
+        );
+        p.draw_text(
+            if editing {
+                s.pick("回车保存 · Esc 取消", "Enter to save · Esc to cancel")
+            } else {
+                s.pick("点击编辑", "Click to edit")
+            },
+            RectF::new(x + w - 162.0, *y + 27.0, 148.0, 22.0),
+            &p.d2d.fonts.caption,
+            p.palette.text_secondary,
+            text_align_left(),
+            para_align_center(),
+        );
+        self.hits.push(HitRegion {
+            rect: title,
+            action: SettingsAction::EditMirrorTitle,
+            cursor: CursorKind::IBeam,
+        });
+        *y += 68.0;
+
+        if state.sharing_error {
+            p.draw_text(
+                s.pick(
+                    "区域共享失败。详情见关于页的诊断日志。",
+                    "Region sharing failed. See diagnostics in About.",
+                ),
+                RectF::new(x, *y, w, 24.0),
+                &p.d2d.fonts.body,
+                p.palette.status_danger,
+                text_align_left(),
+                para_align_center(),
+            );
+            *y += 30.0;
+        }
+
         // Active sessions list
         *y += 6.0;
         p.draw_section_label(
@@ -828,8 +853,8 @@ impl SettingsView {
             p.draw_card(empty_c);
             p.draw_text(
                 s.pick(
-                    "当前无活跃区域共享 · 可在托盘卡片或通过 Ctrl+Alt+1–3 开启",
-                    "No active shared regions · Start one from the tray flyout or Ctrl+Alt+1–3",
+                    "当前无活跃共享。可在托盘卡片中开启一个区域。",
+                    "No active shares. Start a zone from the tray flyout.",
                 ),
                 empty_c,
                 &p.d2d.fonts.body,
@@ -853,7 +878,7 @@ impl SettingsView {
                 p.fill_circle(x + 18.0, *y + 26.0, 4.5, p.palette.status_danger);
                 p.draw_text(
                     &format!(
-                        "{} - {} · {} {}",
+                        "{} · {} · {} {}",
                         state.sharing.mirror_title_prefix,
                         mon_name,
                         s.pick("区域", "Zone"),
@@ -1166,7 +1191,10 @@ impl SettingsView {
             *y,
             w,
             s.pick("自动检查更新", "Automatically check for updates"),
-            s.pick("启动与周期检查签名更新清单（支持稍后提醒与跳过版本）", "Check signed update manifest periodically"),
+            s.pick(
+                "配置更新源后生效",
+                "Applies once an update source is configured",
+            ),
             state.updates.auto_check,
             SettingsAction::ToggleAutoCheckUpdate,
         );
@@ -1175,8 +1203,14 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("发现新版本时自动后台下载", "Auto-download updates in background"),
-            s.pick("下载完成后仍需确认安装，校验失败不影响当前版本", "Verifies signature and asks before installing"),
+            s.pick(
+                "发现新版本时自动后台下载",
+                "Auto-download updates in background",
+            ),
+            s.pick(
+                "配置更新源后生效",
+                "Applies once an update source is configured",
+            ),
             state.updates.auto_download,
             SettingsAction::ToggleAutoDownloadUpdate,
         );
@@ -1185,7 +1219,14 @@ impl SettingsView {
         let upd_card = RectF::new(x, *y, w, 58.0);
         p.draw_card(upd_card);
         p.draw_text(
-            &state.updates.last_check_status,
+            if state.updates.last_check_status.is_empty() {
+                s.pick(
+                    "当前构建没有配置更新源。",
+                    "This build has no update source configured.",
+                )
+            } else {
+                &state.updates.last_check_status
+            },
             RectF::new(x + 14.0, *y + 18.0, w - 148.0, 22.0),
             &p.d2d.fonts.body,
             p.palette.text_secondary,
@@ -1207,6 +1248,21 @@ impl SettingsView {
             cursor: CursorKind::Hand,
         });
         *y += 70.0;
+        let diagnostics = RectF::new(x, *y, 164.0, 32.0);
+        p.draw_button(
+            diagnostics,
+            s.pick("打开诊断日志", "Open Diagnostics Log"),
+            false,
+            false,
+            self.hovered.as_ref() == Some(&SettingsAction::OpenDiagnostics),
+            false,
+        );
+        self.hits.push(HitRegion {
+            rect: diagnostics,
+            action: SettingsAction::OpenDiagnostics,
+            cursor: CursorKind::Hand,
+        });
+        *y += 44.0;
     }
 }
 

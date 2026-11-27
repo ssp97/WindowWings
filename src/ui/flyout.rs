@@ -1,6 +1,6 @@
 use crate::model::i18n::Strings;
 use crate::model::layout::BPS_MAX;
-use crate::model::state::AppState;
+use crate::model::state::{AppState, HotkeyAction};
 use crate::ui::d2d::{
     para_align_center, text_align_center, text_align_left, text_align_right, CursorKind,
     D2dContext, HitRegion, Painter, RectF,
@@ -487,10 +487,21 @@ impl FlyoutView {
         p.draw_card(share_card);
 
         p.draw_text(
-            s.sharing_section(),
+            if state.sharing_error {
+                s.pick(
+                    "区域共享失败 · 查看诊断日志",
+                    "Sharing failed · See diagnostics",
+                )
+            } else {
+                s.sharing_section()
+            },
             RectF::new(share_card.x + 12.0, share_card.y + 7.0, 260.0, 18.0),
             &p.d2d.fonts.caption,
-            p.palette.text_secondary,
+            if state.sharing_error {
+                p.palette.status_danger
+            } else {
+                p.palette.text_secondary
+            },
             text_align_left(),
             para_align_center(),
         );
@@ -552,16 +563,33 @@ impl FlyoutView {
             let label = if shared {
                 format!("● {} {}", s.sharing_badge(), zi + 1)
             } else {
-                format!("{} {}  ^{}", s.pick("区域", "Zone"), zi + 1, zi + 1)
+                format!("{} {}", s.pick("区域", "Zone"), zi + 1)
             };
+            let shortcut = (!shared)
+                .then(|| state.hotkey_label(HotkeyAction::SHARE[zi]))
+                .flatten();
             p.draw_text(
                 &label,
-                zr.inset(3.0),
+                if shortcut.is_some() {
+                    RectF::new(zr.x, zr.y + 1.0, zr.w, 16.0)
+                } else {
+                    zr.inset(3.0)
+                },
                 &p.d2d.fonts.caption,
                 fg,
                 text_align_center(),
                 para_align_center(),
             );
+            if let Some(shortcut) = shortcut {
+                p.draw_text(
+                    &shortcut,
+                    RectF::new(zr.x, zr.y + 17.0, zr.w, 12.0),
+                    &p.d2d.fonts.micro,
+                    fg,
+                    text_align_center(),
+                    para_align_center(),
+                );
+            }
 
             self.hits.push(HitRegion {
                 rect: zr,

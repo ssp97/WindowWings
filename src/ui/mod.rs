@@ -1,9 +1,14 @@
 pub mod app;
+mod caption;
 pub mod d2d;
 pub mod editor;
 pub mod flyout;
+pub mod hotkeys;
 pub mod monitors;
 pub mod overlay;
+pub mod preferences;
 pub mod settings;
+pub mod sharing;
 pub mod theme;
 pub mod tray;
+pub mod window_manager;

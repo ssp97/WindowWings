@@ -28,10 +28,30 @@ impl PixelRect {
     pub const fn height(&self) -> i32 {
         self.bottom - self.top
     }
+
+    pub fn center(self) -> (i32, i32) {
+        (self.left + self.width() / 2, self.top + self.height() / 2)
+    }
+
+    pub fn contains(self, (x, y): (i32, i32)) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    pub fn overlap_area(self, other: Self) -> i64 {
+        let width = (self.right.min(other.right) - self.left.max(other.left)).max(0);
+        let height = (self.bottom.min(other.bottom) - self.top.max(other.top)).max(0);
+        i64::from(width) * i64::from(height)
+    }
+
+    pub fn distance_squared(self, (x, y): (i32, i32)) -> i64 {
+        let dx = i64::from((self.left - x).max(x - self.right).max(0));
+        let dy = i64::from((self.top - y).max(y - self.bottom).max(0));
+        dx * dx + dy * dy
+    }
 }
 
 /// Normalized rectangle in basis points [0, 10_000].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ZoneRect {
     pub left: i32,
     pub top: i32,
@@ -103,7 +123,7 @@ pub struct SharedDivider {
     pub after_zones: Vec<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
     pub id: String,
     pub name: String,

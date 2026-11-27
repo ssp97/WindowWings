@@ -38,10 +38,17 @@ impl OverlayManager {
     }
 
     /// Synchronize desktop overlays across all monitors based on current AppState.
-    pub fn sync(&mut self, state: &AppState, d2d: &D2dContext, palette: &ThemePalette) {
-        let mut active_ids = Vec::new();
-
+    pub fn sync(
+        &mut self,
+        state: &AppState,
+        d2d: &D2dContext,
+        palette: &ThemePalette,
+        highlight: Option<&(String, usize)>,
+    ) {
         for monitor in &state.monitors {
+            let highlighted = highlight
+                .filter(|(id, _)| id == &monitor.id)
+                .map(|(_, index)| *index);
             let has_live_preview = state
                 .live_preview_layout
                 .as_ref()
@@ -54,7 +61,7 @@ impl OverlayManager {
             let show_borders = (state.show_borders && monitor.enabled) || has_live_preview;
             let show_share_badges = has_shared && state.sharing.show_local_badge;
 
-            if !show_borders && !show_share_badges {
+            if !show_borders && !show_share_badges && highlighted.is_none() {
                 if let Some(&hwnd) = self.windows.get(&monitor.id) {
                     unsafe {
                         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -63,7 +70,6 @@ impl OverlayManager {
                 continue;
             }
 
-            active_ids.push(monitor.id.clone());
             let hwnd = match self.windows.get(&monitor.id).copied() {
                 Some(h) => h,
                 None => match create_overlay_window() {
@@ -92,6 +98,7 @@ impl OverlayManager {
                 palette,
                 show_borders,
                 has_live_preview,
+                highlighted,
             );
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -109,7 +116,6 @@ impl OverlayManager {
                 }
             }
         }
-        let _ = active_ids;
     }
 
     pub fn destroy_all(&mut self) {
@@ -183,13 +189,18 @@ fn render_monitor_overlay(
     palette: &ThemePalette,
     show_borders: bool,
     is_live_preview: bool,
+    highlight: Option<usize>,
 ) {
     let bounds = monitor.active_bounds();
     let width = bounds.width().max(1);
     let height = bounds.height().max(1);
     let scale = monitor.dpi as f32 / 96.0;
     let s = Strings::new(state.appearance.language);
-    let layout = state.effective_layout_for_monitor(monitor);
+    let layout = if highlight.is_some() {
+        state.layout_by_id(&monitor.layout_id)
+    } else {
+        state.effective_layout_for_monitor(monitor)
+    };
 
     unsafe {
         let mem_dc = CreateCompatibleDC(HDC::default());
@@ -252,6 +263,15 @@ fn render_monitor_overlay(
                     let rh = px.height() as f32 / scale;
                     let zrect = RectF::new(rx + 4.0, ry + 4.0, (rw - 8.0).max(4.0), (rh - 8.0).max(4.0));
                     let is_shared = state.is_zone_shared(&monitor.id, idx);
+                    if highlight == Some(idx) {
+                        p.fill_round_rect(zrect, 10.0, rgba(palette.accent_rgb, 0.32));
+                        p.stroke_round_rect(
+                            zrect,
+                            10.0,
+                            rgba(palette.accent_rgb, 1.0),
+                            stroke_w + 2.0,
+                        );
+                    }
 
                     if show_borders {
                         let fill_alpha = if is_live_preview { 0.14 } else { 0.07 } * opacity;

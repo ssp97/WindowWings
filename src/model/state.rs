@@ -3,14 +3,14 @@ use std::collections::HashSet;
 use crate::model::i18n::Language;
 use crate::model::layout::{Layout, PixelRect};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ThemeMode {
     System,
     Light,
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AccentPreset {
     OceanBlue,
     Indigo,
@@ -53,14 +53,14 @@ impl AccentPreset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CaptureBackend {
     Auto,
     WindowsGraphicsCapture,
     DxgiDuplication,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HotkeyAction {
     MoveUp,
     MoveLeft,
@@ -75,19 +75,7 @@ pub enum HotkeyAction {
 }
 
 impl HotkeyAction {
-    #[allow(dead_code)]
-    pub const ALL: [HotkeyAction; 10] = [
-        HotkeyAction::MoveUp,
-        HotkeyAction::MoveLeft,
-        HotkeyAction::MoveDown,
-        HotkeyAction::MoveRight,
-        HotkeyAction::ToggleActive,
-        HotkeyAction::ToggleBorders,
-        HotkeyAction::CycleLayout,
-        HotkeyAction::ShareZone1,
-        HotkeyAction::ShareZone2,
-        HotkeyAction::ShareZone3,
-    ];
+    pub const SHARE: [Self; 3] = [Self::ShareZone1, Self::ShareZone2, Self::ShareZone3];
 
     pub const fn label(&self, lang: Language) -> &'static str {
         match (self, lang) {
@@ -126,7 +114,7 @@ impl HotkeyAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyCombo {
     pub ctrl: bool,
     pub alt: bool,
@@ -222,7 +210,7 @@ impl MonitorInfo {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeneralPrefs {
     pub minimize_to_tray_on_close: bool,
     pub start_minimized: bool,
@@ -232,7 +220,7 @@ pub struct GeneralPrefs {
     pub f11_uses_cursor_zone: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SharingPrefs {
     pub backend: CaptureBackend,
     pub show_local_badge: bool,
@@ -240,7 +228,7 @@ pub struct SharingPrefs {
     pub mirror_title_prefix: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppearancePrefs {
     pub theme_mode: ThemeMode,
     pub accent: AccentPreset,
@@ -250,16 +238,16 @@ pub struct AppearancePrefs {
     pub language: Language,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UpdatePrefs {
     pub auto_check: bool,
     pub auto_download: bool,
-    #[allow(dead_code)]
     pub skipped_version: Option<String>,
+    #[serde(skip)]
     pub last_check_status: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LocalStats {
     pub windows_snapped: u64,
     pub regions_shared: u64,
@@ -275,6 +263,7 @@ pub struct AppState {
     pub layouts: Vec<Layout>,
     /// Active shared regions keyed by (monitor_id, zone_index).
     pub shared_zones: HashSet<(String, usize)>,
+    pub sharing_error: bool,
     pub hotkeys: Vec<HotkeyEntry>,
     pub general: GeneralPrefs,
     pub sharing: SharingPrefs,
@@ -301,18 +290,8 @@ impl AppState {
                 work_rect: PixelRect::new(0, 0, 1920, 1040),
                 enabled: true,
                 cover_taskbar: false,
-                layout_id: "preset-25-50-25".to_string(),
+                layout_id: "preset-100".to_string(),
             });
-        } else {
-            // Following roadmap: first monitor defaults to 25/50/25 for prototype showcase,
-            // additional monitors default to 100% until selected.
-            for (i, m) in monitors.iter_mut().enumerate() {
-                m.layout_id = if i == 0 {
-                    "preset-25-50-25".to_string()
-                } else {
-                    "preset-100".to_string()
-                };
-            }
         }
 
         let hotkeys = Self::default_hotkeys();
@@ -325,6 +304,7 @@ impl AppState {
             selected_monitor_idx: 0,
             layouts,
             shared_zones: HashSet::new(),
+            sharing_error: false,
             hotkeys,
             general: GeneralPrefs {
                 minimize_to_tray_on_close: true,
@@ -352,7 +332,7 @@ impl AppState {
                 auto_check: true,
                 auto_download: false,
                 skipped_version: None,
-                last_check_status: "当前已是最新版本 (v0.1.0)".to_string(),
+                last_check_status: String::new(),
             },
             stats: LocalStats {
                 windows_snapped: 0,
@@ -364,58 +344,34 @@ impl AppState {
     }
 
     pub fn default_hotkeys() -> Vec<HotkeyEntry> {
-        vec![
-            HotkeyEntry {
-                action: HotkeyAction::MoveUp,
-                combo: Some(KeyCombo::ctrl_alt(b'W' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::MoveLeft,
-                combo: Some(KeyCombo::ctrl_alt(b'A' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::MoveDown,
-                combo: Some(KeyCombo::ctrl_alt(b'S' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::MoveRight,
-                combo: Some(KeyCombo::ctrl_alt(b'D' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::ToggleActive,
-                combo: Some(KeyCombo::ctrl_alt(b'R' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::ToggleBorders,
-                combo: Some(KeyCombo::ctrl_alt(b'Z' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::CycleLayout,
-                combo: Some(KeyCombo::ctrl_alt(b'C' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::ShareZone1,
-                combo: Some(KeyCombo::ctrl_alt(b'1' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::ShareZone2,
-                combo: Some(KeyCombo::ctrl_alt(b'2' as u32)),
-                conflict_msg: None,
-            },
-            HotkeyEntry {
-                action: HotkeyAction::ShareZone3,
-                combo: Some(KeyCombo::ctrl_alt(b'3' as u32)),
-                conflict_msg: None,
-            },
+        use HotkeyAction::*;
+        [
+            (MoveUp, b'W'),
+            (MoveLeft, b'A'),
+            (MoveDown, b'S'),
+            (MoveRight, b'D'),
+            (ToggleActive, b'R'),
+            (ToggleBorders, b'Z'),
+            (CycleLayout, b'C'),
+            (ShareZone1, b'1'),
+            (ShareZone2, b'2'),
+            (ShareZone3, b'3'),
         ]
+        .into_iter()
+        .map(|(action, key)| HotkeyEntry {
+            action,
+            combo: Some(KeyCombo::ctrl_alt(u32::from(key))),
+            conflict_msg: None,
+        })
+        .collect()
+    }
+
+    pub fn hotkey_label(&self, action: HotkeyAction) -> Option<String> {
+        self.hotkeys
+            .iter()
+            .find(|entry| entry.action == action)?
+            .combo
+            .map(|combo| combo.display())
     }
 
     pub fn selected_monitor(&self) -> &MonitorInfo {
@@ -448,18 +404,6 @@ impl AppState {
         self.layout_by_id(&monitor.layout_id)
     }
 
-    pub fn toggle_share_zone(&mut self, monitor_id: &str, zone_idx: usize) -> bool {
-        let key = (monitor_id.to_string(), zone_idx);
-        if self.shared_zones.contains(&key) {
-            self.shared_zones.remove(&key);
-            false
-        } else {
-            self.shared_zones.insert(key);
-            self.stats.regions_shared += 1;
-            true
-        }
-    }
-
     pub fn is_zone_shared(&self, monitor_id: &str, zone_idx: usize) -> bool {
         self.shared_zones
             .contains(&(monitor_id.to_string(), zone_idx))
@@ -480,19 +424,14 @@ impl AppState {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn cycle_selected_monitor_layout(&mut self) {
-        if self.layouts.is_empty() {
-            return;
-        }
-        let cur_id = self.selected_monitor().layout_id.clone();
+    pub fn cycle_monitor_layout(&mut self, idx: usize) {
+        let cur_id = &self.monitors[idx].layout_id;
         let pos = self
             .layouts
             .iter()
-            .position(|l| l.id == cur_id)
+            .position(|l| &l.id == cur_id)
             .unwrap_or(0);
         let next = self.layouts[(pos + 1) % self.layouts.len()].id.clone();
-        let idx = self.selected_monitor_idx;
         self.set_monitor_layout(idx, next);
     }
 
@@ -545,9 +484,6 @@ impl AppState {
         }
     }
 
-    pub fn reset_hotkeys(&mut self) {
-        self.hotkeys = Self::default_hotkeys();
-    }
 }
 
 #[cfg(test)]

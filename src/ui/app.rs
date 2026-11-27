@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -14,20 +17,23 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    IsWindowVisible, LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_DBLCLKS,
-    CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENS,
-    IDC_SIZEWE, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
+    GetMessageW, IsWindowVisible, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    IDC_SIZENS, IDC_SIZEWE, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 use crate::model::i18n::Strings;
-use crate::model::state::AppState;
+use crate::model::state::{AppState, HotkeyAction, KeyCombo};
+use crate::ui::caption::{WM_CAPTION_MAXIMIZE, WM_CAPTION_RESTORE};
 use crate::ui::d2d::{CursorKind, D2dContext};
 use crate::ui::editor::{
     render_editor_frame, EditorAction, EditorCommand, EditorView, EDITOR_DEFAULT_H,
@@ -36,22 +42,48 @@ use crate::ui::editor::{
 use crate::ui::flyout::{
     render_flyout_frame, FlyoutAction, FlyoutView, FLYOUT_HEIGHT_DIP, FLYOUT_WIDTH_DIP,
 };
+use crate::ui::hotkeys::{recorded_combo, Hotkeys, WM_RECORDED_SHORTCUT};
 use crate::ui::monitors::enumerate_monitors;
 use crate::ui::overlay::OverlayManager;
+use crate::ui::preferences::{
+    diagnostics_path, log_error, normalize_monitor_layouts, set_launch_on_login, SettingsStore,
+};
 use crate::ui::settings::{
     render_settings_frame, SettingsAction, SettingsView, SETTINGS_DEFAULT_H, SETTINGS_DEFAULT_W,
 };
+use crate::ui::sharing::{SharingManager, CAPTURE_TIMER};
 use crate::ui::theme::{apply_window_dwm_theme, resolve_palette, ThemePalette};
 use crate::ui::tray::{
-    TrayController, CMD_EXIT, CMD_LAYOUT_BASE, CMD_OPEN_EDITOR, CMD_OPEN_FLYOUT,
-    CMD_OPEN_SETTINGS, CMD_SHARE_ZONE_BASE, CMD_STOP_ALL_SHARING, CMD_TOGGLE_ACTIVE,
-    CMD_TOGGLE_BORDERS, WM_TRAY_ICON,
+    TrayController, CMD_EXIT, CMD_LAYOUT_BASE, CMD_OPEN_EDITOR, CMD_OPEN_FLYOUT, CMD_OPEN_SETTINGS,
+    CMD_SHARE_ZONE_BASE, CMD_STOP_ALL_SHARING, CMD_TOGGLE_ACTIVE, CMD_TOGGLE_BORDERS,
+    SHARE_ZONES_PER_MONITOR, WM_TRAY_ICON,
+};
+use crate::ui::window_manager::{
+    foreground_monitor, Direction, WindowManager, DRAG_TIMER, PLACEMENT_TIMER,
+    WM_WINDOW_EVENT,
 };
 
 const CLASS_TRAY_HOST: PCWSTR = w!("SplitSpaceTrayHost");
 const CLASS_FLYOUT: PCWSTR = w!("SplitSpaceFlyout");
 const CLASS_EDITOR: PCWSTR = w!("SplitSpaceEditor");
 const CLASS_SETTINGS: PCWSTR = w!("SplitSpaceSettings");
+const WM_SHOW_FLYOUT: u32 = WM_APP + 11;
+
+struct Instance(HANDLE);
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+struct RuntimeApartment;
+
+impl Drop for RuntimeApartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() };
+    }
+}
 
 struct WindowSurface {
     hwnd: HWND,
@@ -126,6 +158,10 @@ struct AppRuntime {
     palette: ThemePalette,
     tray: TrayController,
     overlays: OverlayManager,
+    preferences: SettingsStore,
+    hotkeys: Hotkeys,
+    window_manager: WindowManager,
+    sharing: SharingManager,
     _tray_host: HWND,
     flyout_surf: Option<WindowSurface>,
     flyout_view: FlyoutView,
@@ -136,6 +172,28 @@ struct AppRuntime {
     settings_surf: Option<WindowSurface>,
     settings_view: SettingsView,
     settings_cursor: CursorKind,
+}
+
+impl AppRuntime {
+    fn update_windows(&mut self, update: impl FnOnce(&mut WindowManager, &mut AppState)) {
+        let highlight = self.window_manager.highlight.clone();
+        let snaps = self.state.stats.windows_snapped;
+        update(&mut self.window_manager, &mut self.state);
+        if self.window_manager.highlight != highlight {
+            self.overlays.sync(
+                &self.state,
+                &self.d2d,
+                &self.palette,
+                self.window_manager.highlight.as_ref(),
+            );
+        }
+        if self.state.stats.windows_snapped != snaps {
+            self.preferences.save(&self.state);
+            if let Some(surf) = &self.settings_surf {
+                surf.invalidate();
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -150,15 +208,43 @@ fn with_app_mut<R>(f: impl FnOnce(&mut AppRuntime) -> R) -> Option<R> {
     APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
+pub(super) fn caption_command(hwnd: HWND) -> Option<u32> {
+    with_app(|app| app.window_manager.caption_command(&app.state, hwnd)).flatten()
+}
+
+pub(super) fn handle_window_event(event: u32, hwnd: HWND) -> bool {
+    with_app_mut(|app| {
+        app.update_windows(|manager, state| manager.on_event(event, hwnd, state));
+    })
+    .is_some()
+}
+
 pub fn run() -> windows::core::Result<()> {
-    unsafe {
+    let _instance = unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\SplitSpace.Instance"))?;
+        let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+        let instance = Instance(handle);
+        if existing {
+            if let Ok(hwnd) = FindWindowW(CLASS_TRAY_HOST, None) {
+                let _ = PostMessageW(hwnd, WM_SHOW_FLYOUT, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        instance
+    };
+    let _apartment = RuntimeApartment;
 
     let d2d = D2dContext::new()?;
     let monitors = enumerate_monitors();
-    let state = AppState::new(monitors);
+    let mut state = AppState::new(monitors);
+    let preferences = SettingsStore::load(&mut state);
+    if state.general.launch_on_login {
+        if let Err(err) = set_launch_on_login(true) {
+            log_error("Updating the login startup command", &err);
+        }
+    }
     let palette = resolve_palette(state.appearance.theme_mode, state.appearance.accent);
 
     register_window_classes();
@@ -187,6 +273,8 @@ pub fn run() -> windows::core::Result<()> {
     let flyout_hwnd = create_flyout_window(hinstance)?;
     apply_window_dwm_theme(flyout_hwnd, &palette, true);
     let flyout_surf = WindowSurface::new(flyout_hwnd);
+    let hotkeys = Hotkeys::install(tray_host, &mut state);
+    let window_manager = WindowManager::new(tray_host);
 
     let show_on_start = !state.general.start_minimized;
 
@@ -197,6 +285,10 @@ pub fn run() -> windows::core::Result<()> {
             palette,
             tray,
             overlays: OverlayManager::new(),
+            preferences,
+            hotkeys,
+            window_manager,
+            sharing: SharingManager::new(tray_host),
             _tray_host: tray_host,
             flyout_surf: Some(flyout_surf),
             flyout_view: FlyoutView::new(),
@@ -210,6 +302,7 @@ pub fn run() -> windows::core::Result<()> {
         });
     });
 
+    sync_all_views();
     if show_on_start {
         show_flyout();
     }
@@ -217,22 +310,26 @@ pub fn run() -> windows::core::Result<()> {
     // Standard Win32 message loop
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        loop {
+            let result = GetMessageW(&mut msg, None, 0, 0).0;
+            if result <= 0 {
+                if result == -1 {
+                    log_error(
+                        "Reading the Windows message queue",
+                        &windows::core::Error::from_win32(),
+                    );
+                }
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
 
     APP.with(|cell| {
-        if let Some(mut app) = cell.borrow_mut().take() {
-            app.overlays.destroy_all();
-            app.tray.remove();
-        }
+        drop(cell.borrow_mut().take());
     });
 
-    unsafe {
-        CoUninitialize();
-    }
     Ok(())
 }
 
@@ -488,6 +585,12 @@ fn open_settings_window() {
 fn sync_all_views() {
     let ui_updates = with_app_mut(|app| {
         app.palette = resolve_palette(app.state.appearance.theme_mode, app.state.appearance.accent);
+        let recording_window = app
+            .settings_surf
+            .as_ref()
+            .filter(|_| app.settings_view.recording_hotkey.is_some())
+            .map(|surf| surf.hwnd);
+        app.hotkeys.record_for(recording_window);
 
         // Sync live preview layout from editor if active
         if let Some(ref ed) = app.editor_view {
@@ -505,8 +608,16 @@ fn sync_all_views() {
             app.state.live_preview_layout = None;
         }
 
+        app.window_manager.sync(&mut app.state);
+        app.sharing.reconcile(&mut app.state);
+        app.preferences.save(&app.state);
         app.tray.update(&app.state, app.palette.accent_rgb);
-        app.overlays.sync(&app.state, &app.d2d, &app.palette);
+        app.overlays.sync(
+            &app.state,
+            &app.d2d,
+            &app.palette,
+            app.window_manager.highlight.as_ref(),
+        );
 
         let s = Strings::new(app.state.appearance.language);
         (
@@ -568,10 +679,6 @@ fn lparam_to_dip(lparam: LPARAM, dpi: u32) -> (f32, f32) {
 }
 
 fn request_exit() {
-    with_app_mut(|app| {
-        app.overlays.destroy_all();
-        app.tray.remove();
-    });
     unsafe {
         PostQuitMessage(0);
     }
@@ -587,6 +694,50 @@ unsafe extern "system" fn tray_host_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SHOW_FLYOUT => {
+            show_flyout();
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || wparam.0 != 0 => {
+            request_exit();
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            handle_hotkey(wparam.0 as i32);
+            LRESULT(0)
+        }
+        WM_RECORDED_SHORTCUT => {
+            record_hotkey(recorded_combo(wparam.0 as u32, lparam.0 as u32));
+            LRESULT(0)
+        }
+        WM_WINDOW_EVENT => {
+            handle_window_event(wparam.0 as u32, HWND(lparam.0 as *mut _));
+            LRESULT(0)
+        }
+        WM_CAPTION_MAXIMIZE | WM_CAPTION_RESTORE => {
+            with_app_mut(|app| {
+                app.update_windows(|manager, state| {
+                    manager.on_caption_command(state, msg, HWND(lparam.0 as *mut _), wparam.0 as u32);
+                });
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PLACEMENT_TIMER => {
+            with_app_mut(|app| app.update_windows(WindowManager::retry_placements));
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == DRAG_TIMER => {
+            with_app_mut(|app| {
+                app.update_windows(|manager, state| manager.refresh_highlight(state));
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == CAPTURE_TIMER => {
+            if with_app_mut(|app| app.sharing.capture(&mut app.state)) == Some(true) {
+                sync_all_views();
+            }
+            LRESULT(0)
+        }
         WM_TRAY_ICON => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
@@ -603,14 +754,10 @@ unsafe extern "system" fn tray_host_proc(
             }
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE => {
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             with_app_mut(|app| {
                 refresh_monitors_preserving_config(app);
             });
-            sync_all_views();
-            LRESULT(0)
-        }
-        WM_SETTINGCHANGE => {
             sync_all_views();
             LRESULT(0)
         }
@@ -619,25 +766,95 @@ unsafe extern "system" fn tray_host_proc(
 }
 
 fn refresh_monitors_preserving_config(app: &mut AppRuntime) {
-    let fresh = enumerate_monitors();
+    let mut fresh = enumerate_monitors();
     if fresh.is_empty() {
         return;
     }
-    let old = app.state.monitors.clone();
-    let mut merged = Vec::with_capacity(fresh.len());
-    for mut m in fresh {
-        if let Some(prev) = old.iter().find(|o| o.id == m.id) {
+    app.preferences.apply_saved_monitors(&mut fresh);
+    let selected = app.state.selected_monitor().id.clone();
+    let editor_monitor = app
+        .editor_view
+        .as_ref()
+        .and_then(|ed| app.state.monitors.get(ed.ref_monitor_idx))
+        .map(|m| m.id.clone());
+    for m in &mut fresh {
+        if let Some(prev) = app.state.monitors.iter().find(|o| o.id == m.id) {
             m.enabled = prev.enabled;
             m.cover_taskbar = prev.cover_taskbar;
             m.layout_id = prev.layout_id.clone();
         }
-        merged.push(m);
     }
-    app.state.monitors = merged;
-    app.state.selected_monitor_idx = app
-        .state
-        .selected_monitor_idx
-        .min(app.state.monitors.len().saturating_sub(1));
+    app.state.monitors = fresh;
+    let index_of = |id: &str| app.state.monitors.iter().position(|m| m.id == id);
+    app.state.selected_monitor_idx = index_of(&selected)
+        .or_else(|| app.state.monitors.iter().position(|m| m.is_primary))
+        .unwrap_or(0);
+    if let (Some(editor), Some(id)) = (&mut app.editor_view, editor_monitor) {
+        editor.ref_monitor_idx = index_of(&id).unwrap_or(app.state.selected_monitor_idx);
+    }
+    normalize_monitor_layouts(&mut app.state);
+}
+
+fn handle_hotkey(id: i32) {
+    let handled = with_app_mut(|app| {
+        let Some((action, combo)) = app.hotkeys.action(id) else {
+            return false;
+        };
+        if let Some(recording) = app.settings_view.recording_hotkey.take() {
+            app.hotkeys.rebind(&mut app.state, recording, combo);
+            return true;
+        }
+        match action {
+            HotkeyAction::MoveUp => app
+                .window_manager
+                .move_foreground(&mut app.state, Direction::Up),
+            HotkeyAction::MoveLeft => app
+                .window_manager
+                .move_foreground(&mut app.state, Direction::Left),
+            HotkeyAction::MoveDown => app
+                .window_manager
+                .move_foreground(&mut app.state, Direction::Down),
+            HotkeyAction::MoveRight => app
+                .window_manager
+                .move_foreground(&mut app.state, Direction::Right),
+            HotkeyAction::ToggleActive => app.state.active = !app.state.active,
+            HotkeyAction::ToggleBorders => app.state.show_borders = !app.state.show_borders,
+            HotkeyAction::CycleLayout => {
+                let monitor =
+                    foreground_monitor(&app.state).unwrap_or(app.state.selected_monitor_idx);
+                app.state.cycle_monitor_layout(monitor);
+            }
+            HotkeyAction::ShareZone1 | HotkeyAction::ShareZone2 | HotkeyAction::ShareZone3 => {
+                let Some(monitor) = foreground_monitor(&app.state) else {
+                    return false;
+                };
+                let zone = HotkeyAction::SHARE
+                    .iter()
+                    .position(|&candidate| candidate == action)
+                    .unwrap();
+                app.sharing.toggle(&mut app.state, monitor, zone);
+            }
+        }
+        true
+    });
+    if handled == Some(true) {
+        sync_all_views();
+    }
+}
+
+fn record_hotkey(combo: KeyCombo) {
+    if with_app_mut(|app| {
+        let Some(action) = app.settings_view.recording_hotkey.take() else {
+            return false;
+        };
+        if combo.vk != 0x1B {
+            app.hotkeys.rebind(&mut app.state, action, combo);
+        }
+        true
+    }) == Some(true)
+    {
+        sync_all_views();
+    }
 }
 
 fn handle_tray_command(cmd: u32) {
@@ -671,9 +888,12 @@ fn handle_tray_command(cmd: u32) {
         }
         c if c >= CMD_SHARE_ZONE_BASE => {
             with_app_mut(|app| {
-                let zi = (c - CMD_SHARE_ZONE_BASE) as usize;
-                let mid = app.state.selected_monitor().id.clone();
-                app.state.toggle_share_zone(&mid, zi);
+                let offset = c - CMD_SHARE_ZONE_BASE;
+                let monitor = (offset / SHARE_ZONES_PER_MONITOR) as usize;
+                let zone = (offset % SHARE_ZONES_PER_MONITOR) as usize;
+                if monitor < app.state.monitors.len() {
+                    app.sharing.toggle(&mut app.state, monitor, zone);
+                }
             });
             sync_all_views();
         }
@@ -692,6 +912,14 @@ unsafe extern "system" fn flyout_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_CLOSE => {
+            if with_app(|app| app.state.general.minimize_to_tray_on_close) == Some(false) {
+                request_exit();
+            } else {
+                hide_flyout();
+            }
+            LRESULT(0)
+        }
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
                 let should_hide = with_app(|app| !app.state.flyout_pinned).unwrap_or(false);
@@ -858,8 +1086,8 @@ fn handle_flyout_action(action: FlyoutAction) {
         }
         FlyoutAction::ToggleShareZone(zi) => {
             with_app_mut(|app| {
-                let mid = app.state.selected_monitor().id.clone();
-                app.state.toggle_share_zone(&mid, zi);
+                let monitor = app.state.selected_monitor_idx;
+                app.sharing.toggle(&mut app.state, monitor, zi);
             });
             sync_all_views();
         }
@@ -1021,11 +1249,33 @@ unsafe extern "system" fn editor_proc(
                         };
                         if cmd == EditorCommand::SaveAndApply {
                             if let Some(ref ed) = app.editor_view {
-                                app.state.layouts = ed.draft_layouts.clone();
+                                let changed: Vec<_> = app
+                                    .state
+                                    .monitors
+                                    .iter()
+                                    .filter(|monitor| {
+                                        ed.draft_layouts
+                                            .iter()
+                                            .find(|layout| layout.id == monitor.layout_id)
+                                            .is_none_or(|layout| {
+                                                layout.zones
+                                                    != app
+                                                        .state
+                                                        .layout_by_id(&monitor.layout_id)
+                                                        .zones
+                                            })
+                                    })
+                                    .map(|monitor| monitor.id.clone())
+                                    .collect();
+                                for id in changed {
+                                    app.state.clear_shares_for_monitor(&id);
+                                }
+                                app.state.layouts.clone_from(&ed.draft_layouts);
                                 app.state.next_custom_id = ed.next_temp_id;
                                 let sel_id = ed.current_layout().id.clone();
                                 let mon_idx = ed.ref_monitor_idx;
                                 app.state.set_monitor_layout(mon_idx, sel_id);
+                                normalize_monitor_layouts(&mut app.state);
                             }
                         }
                         return Some(cmd);
@@ -1105,6 +1355,19 @@ unsafe extern "system" fn settings_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            with_app_mut(|app| {
+                let was_recording = app.settings_view.recording_hotkey.take().is_some();
+                app.hotkeys.record_for(None);
+                let was_editing = app.settings_view.mirror_title_draft.take().is_some();
+                if was_recording || was_editing {
+                    if let Some(surf) = &app.settings_surf {
+                        surf.invalidate();
+                    }
+                }
+            });
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
             with_app_mut(|app| {
@@ -1145,7 +1408,37 @@ unsafe extern "system" fn settings_proc(
             });
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_CHAR if with_app(|app| app.settings_view.mirror_title_draft.is_some()) == Some(true) => {
+            with_app_mut(|app| {
+                let draft = &mut app.settings_view.mirror_title_draft;
+                match wparam.0 {
+                    0x0d => {
+                        let title = draft.take().unwrap();
+                        let trimmed = title.trim();
+                        app.state.sharing.mirror_title_prefix = if trimmed.is_empty() {
+                            "SplitSpace".into()
+                        } else {
+                            trimmed.into()
+                        };
+                    }
+                    0x1b => *draft = None,
+                    8 => {
+                        draft.as_mut().unwrap().pop();
+                    }
+                    code => {
+                        let title = draft.as_mut().unwrap();
+                        if let Some(ch) = char::from_u32(code as u32)
+                            .filter(|ch| !ch.is_control() && title.chars().count() < 48)
+                        {
+                            title.push(ch);
+                        }
+                    }
+                }
+            });
+            sync_all_views();
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u32;
             let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
             let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
@@ -1154,8 +1447,28 @@ unsafe extern "system" fn settings_proc(
                 & 0x8000)
                 != 0;
             let handled = with_app_mut(|app| {
-                app.settings_view
-                    .handle_key_capture(vk, ctrl, alt, shift, win, &mut app.state)
+                let Some(action) = app.settings_view.recording_hotkey else {
+                    return false;
+                };
+                if vk == 0x1B {
+                    app.settings_view.recording_hotkey = None;
+                } else if !matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+                    && (ctrl || alt || shift || win)
+                {
+                    app.settings_view.recording_hotkey = None;
+                    app.hotkeys.rebind(
+                        &mut app.state,
+                        action,
+                        KeyCombo {
+                            ctrl,
+                            alt,
+                            shift,
+                            win,
+                            vk,
+                        },
+                    );
+                }
+                true
             })
             .unwrap_or(false);
             if handled {
@@ -1207,8 +1520,11 @@ unsafe extern "system" fn settings_proc(
             if let Some(action) = hit {
                 handle_settings_action(action);
             } else {
-                let cleared = with_app_mut(|app| app.settings_view.recording_hotkey.take().is_some())
-                    .unwrap_or(false);
+                let cleared = with_app_mut(|app| {
+                    let recording = app.settings_view.recording_hotkey.take().is_some();
+                    app.settings_view.mirror_title_draft.take().is_some() || recording
+                })
+                .unwrap_or(false);
                 if cleared {
                     sync_all_views();
                 }
@@ -1223,6 +1539,8 @@ unsafe extern "system" fn settings_proc(
             with_app_mut(|app| {
                 app.settings_surf = None;
                 app.settings_view.recording_hotkey = None;
+                app.hotkeys.record_for(None);
+                app.settings_view.mirror_title_draft = None;
             });
             LRESULT(0)
         }
@@ -1266,6 +1584,9 @@ fn handle_settings_action(action: SettingsAction) {
         if !matches!(action, SettingsAction::StartRecordHotkey(_)) {
             app.settings_view.recording_hotkey = None;
         }
+        if !matches!(action, SettingsAction::EditMirrorTitle) {
+            app.settings_view.mirror_title_draft = None;
+        }
 
         match action {
             SettingsAction::SelectTab(tab) => {
@@ -1280,7 +1601,11 @@ fn handle_settings_action(action: SettingsAction) {
                 app.state.general.start_minimized = !app.state.general.start_minimized;
             }
             SettingsAction::ToggleLaunchOnLogin => {
-                app.state.general.launch_on_login = !app.state.general.launch_on_login;
+                let enabled = !app.state.general.launch_on_login;
+                match set_launch_on_login(enabled) {
+                    Ok(()) => app.state.general.launch_on_login = enabled,
+                    Err(err) => log_error("Changing Windows login startup", &err),
+                }
             }
             SettingsAction::ToggleEnableOnStartup => {
                 app.state.general.enable_on_startup = !app.state.general.enable_on_startup;
@@ -1315,13 +1640,14 @@ fn handle_settings_action(action: SettingsAction) {
                 app.settings_view.recording_hotkey = Some(hk);
             }
             SettingsAction::UnbindHotkey(hk) => {
-                app.state.unbind_hotkey(hk);
+                app.hotkeys.unbind(&mut app.state, hk);
             }
             SettingsAction::ResetHotkeys => {
-                app.state.reset_hotkeys();
+                app.hotkeys.reset(&mut app.state);
             }
             SettingsAction::SetCaptureBackend(b) => {
                 app.state.sharing.backend = b;
+                app.state.sharing_error = false;
             }
             SettingsAction::ToggleShowLocalBadge => {
                 app.state.sharing.show_local_badge = !app.state.sharing.show_local_badge;
@@ -1329,6 +1655,11 @@ fn handle_settings_action(action: SettingsAction) {
             SettingsAction::ToggleExcludeFromCapture => {
                 app.state.sharing.exclude_overlay_from_capture =
                     !app.state.sharing.exclude_overlay_from_capture;
+            }
+            SettingsAction::EditMirrorTitle => {
+                app.settings_view
+                    .mirror_title_draft
+                    .get_or_insert_with(|| app.state.sharing.mirror_title_prefix.clone());
             }
             SettingsAction::StopShareSession(mid, zi) => {
                 app.state.shared_zones.remove(&(mid, zi));
@@ -1366,11 +1697,24 @@ fn handle_settings_action(action: SettingsAction) {
                 let s = Strings::new(app.state.appearance.language);
                 app.state.updates.last_check_status = s
                     .pick(
-                        "已检查 · 当前已是最新版本 (v0.1.0)",
-                        "Checked · You are up to date (v0.1.0)",
+                        "当前构建没有配置更新源。",
+                        "This build has no update source configured.",
                     )
                     .to_string();
             }
+            SettingsAction::OpenDiagnostics => match diagnostics_path() {
+                Ok(path) => unsafe {
+                    let file = HSTRING::from(path.as_os_str());
+                    let result = ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOW);
+                    if result.0 as isize <= 32 {
+                        log_error(
+                            "Opening diagnostics",
+                            &format_args!("ShellExecuteW returned {}", result.0 as isize),
+                        );
+                    }
+                },
+                Err(err) => log_error("Opening diagnostics", &err),
+            },
         }
     });
 
