@@ -1,3 +1,10 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod model;
+mod ui;
+
 fn main() {
-    println!("SplitSpace {}", env!("CARGO_PKG_VERSION"));
+    if let Err(err) = ui::app::run() {
+        eprintln!("SplitSpace failed to start: {err:?}");
+    }
 }
