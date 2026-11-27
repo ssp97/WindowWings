@@ -1,0 +1,11 @@
+[package]
+name = "splitspace"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "A native Windows utility for display zones, window snapping, and region sharing"
+publish = false
+
+[[bin]]
+name = "SplitSpace"
+path = "src/main.rs"
