@@ -1,6 +1,7 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::model::i18n::Language;
+use crate::model::i18n::{Language, Locale, Strings};
 use crate::model::layout::{Layout, PixelRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -77,29 +78,20 @@ pub enum HotkeyAction {
 impl HotkeyAction {
     pub const SHARE: [Self; 3] = [Self::ShareZone1, Self::ShareZone2, Self::ShareZone3];
 
-    pub const fn label(&self, lang: Language) -> &'static str {
-        match (self, lang) {
-            (HotkeyAction::MoveUp, Language::ZhCn) => "向上移动前台窗口",
-            (HotkeyAction::MoveUp, Language::EnUs) => "Move Window Up",
-            (HotkeyAction::MoveLeft, Language::ZhCn) => "向左移动前台窗口",
-            (HotkeyAction::MoveLeft, Language::EnUs) => "Move Window Left",
-            (HotkeyAction::MoveDown, Language::ZhCn) => "向下移动前台窗口",
-            (HotkeyAction::MoveDown, Language::EnUs) => "Move Window Down",
-            (HotkeyAction::MoveRight, Language::ZhCn) => "向右移动前台窗口",
-            (HotkeyAction::MoveRight, Language::EnUs) => "Move Window Right",
-            (HotkeyAction::ToggleActive, Language::ZhCn) => "切换限制启停状态",
-            (HotkeyAction::ToggleActive, Language::EnUs) => "Toggle Zone Enforcement",
-            (HotkeyAction::ToggleBorders, Language::ZhCn) => "切换桌面区域边框",
-            (HotkeyAction::ToggleBorders, Language::EnUs) => "Toggle Zone Borders",
-            (HotkeyAction::CycleLayout, Language::ZhCn) => "循环切换当前屏布局",
-            (HotkeyAction::CycleLayout, Language::EnUs) => "Cycle Monitor Layout",
-            (HotkeyAction::ShareZone1, Language::ZhCn) => "切换共享 · 区域 1",
-            (HotkeyAction::ShareZone1, Language::EnUs) => "Toggle Share · Zone 1",
-            (HotkeyAction::ShareZone2, Language::ZhCn) => "切换共享 · 区域 2",
-            (HotkeyAction::ShareZone2, Language::EnUs) => "Toggle Share · Zone 2",
-            (HotkeyAction::ShareZone3, Language::ZhCn) => "切换共享 · 区域 3",
-            (HotkeyAction::ShareZone3, Language::EnUs) => "Toggle Share · Zone 3",
+    pub fn label(self, strings: Strings) -> Cow<'static, str> {
+        if let Some(zone) = Self::SHARE.iter().position(|&action| action == self) {
+            return strings.format("hotkey-share-zone", [("number", (zone + 1).into())]);
         }
+        strings.text(match self {
+            Self::MoveUp => "hotkey-move-up",
+            Self::MoveLeft => "hotkey-move-left",
+            Self::MoveDown => "hotkey-move-down",
+            Self::MoveRight => "hotkey-move-right",
+            Self::ToggleActive => "hotkey-toggle-active",
+            Self::ToggleBorders => "hotkey-toggle-borders",
+            Self::CycleLayout => "hotkey-cycle-layout",
+            Self::ShareZone1 | Self::ShareZone2 | Self::ShareZone3 => unreachable!(),
+        })
     }
 
     pub const fn group_index(&self) -> usize {
@@ -135,37 +127,61 @@ impl KeyCombo {
         }
     }
 
-    pub fn display(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if self.ctrl {
-            parts.push("Ctrl".to_string());
-        }
-        if self.alt {
-            parts.push("Alt".to_string());
-        }
-        if self.shift {
-            parts.push("Shift".to_string());
-        }
-        if self.win {
-            parts.push("Win".to_string());
-        }
-        parts.push(vk_to_name(self.vk));
-        parts.join("+")
+    pub fn display(&self, strings: Strings) -> String {
+        let modifiers = [
+            (self.ctrl, "key-ctrl"),
+            (self.alt, "key-alt"),
+            (self.shift, "key-shift"),
+            (self.win, "key-win"),
+        ];
+        modifiers
+            .into_iter()
+            .filter(|(pressed, _)| *pressed)
+            .map(|(_, id)| strings.text(id))
+            .chain(std::iter::once(vk_to_name(self.vk, strings)))
+            .collect::<Vec<_>>()
+            .join("+")
     }
 }
 
-pub fn vk_to_name(vk: u32) -> String {
-    match vk {
-        0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        0x20 => "Space".to_string(),
-        0x25 => "Left".to_string(),
-        0x26 => "Up".to_string(),
-        0x27 => "Right".to_string(),
-        0x28 => "Down".to_string(),
-        0x09 => "Tab".to_string(),
-        0x0D => "Enter".to_string(),
-        _ => format!("VK_{:02X}", vk),
+fn vk_to_name(vk: u32, strings: Strings) -> Cow<'static, str> {
+    strings.text(match vk {
+        0x30..=0x39 | 0x41..=0x5A => return char::from(vk as u8).to_string().into(),
+        0x70..=0x7B => return format!("F{}", vk - 0x6F).into(),
+        0x20 => "key-space",
+        0x25 => "key-left",
+        0x26 => "key-up",
+        0x27 => "key-right",
+        0x28 => "key-down",
+        0x09 => "key-tab",
+        0x0D => "key-enter",
+        _ => return format!("VK_{vk:02X}").into(),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyConflict {
+    InApp(HotkeyAction),
+    RegistrationFailed,
+    Unavailable,
+    PreviousUnavailable,
+    DefaultUnavailable,
+}
+
+impl HotkeyConflict {
+    pub fn label(self, strings: Strings) -> Cow<'static, str> {
+        strings.text(match self {
+            Self::InApp(action) => {
+                return strings.format(
+                    "hotkey-conflict",
+                    [("action", action.label(strings).into())],
+                )
+            }
+            Self::RegistrationFailed => "hotkey-registration-failed",
+            Self::Unavailable => "hotkey-unavailable",
+            Self::PreviousUnavailable => "hotkey-previous-unavailable",
+            Self::DefaultUnavailable => "hotkey-default-unavailable",
+        })
     }
 }
 
@@ -173,14 +189,20 @@ pub fn vk_to_name(vk: u32) -> String {
 pub struct HotkeyEntry {
     pub action: HotkeyAction,
     pub combo: Option<KeyCombo>,
-    pub conflict_msg: Option<String>,
+    pub conflict: Option<HotkeyConflict>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MonitorName {
+    Device(String),
+    Number(usize),
 }
 
 #[derive(Debug, Clone)]
 pub struct MonitorInfo {
     pub id: String,
     pub device_name: String,
-    pub friendly_name: String,
+    pub name: MonitorName,
     pub is_primary: bool,
     pub dpi: u32,
     pub full_rect: PixelRect,
@@ -191,6 +213,15 @@ pub struct MonitorInfo {
 }
 
 impl MonitorInfo {
+    pub fn display_name(&self, strings: Strings) -> Cow<'_, str> {
+        match &self.name {
+            MonitorName::Device(name) => Cow::Borrowed(name),
+            MonitorName::Number(number) => {
+                strings.format("display-name", [("number", (*number).into())])
+            }
+        }
+    }
+
     pub fn active_bounds(&self) -> PixelRect {
         if self.cover_taskbar {
             self.full_rect
@@ -199,13 +230,15 @@ impl MonitorInfo {
         }
     }
 
-    pub fn resolution_label(&self) -> String {
+    pub fn resolution_label(&self, strings: Strings) -> Cow<'static, str> {
         let scale = (self.dpi as f32 / 96.0 * 100.0).round() as u32;
-        format!(
-            "{}×{} · {}%",
-            self.full_rect.width(),
-            self.full_rect.height(),
-            scale
+        strings.format(
+            "display-resolution",
+            [
+                ("width", self.full_rect.width().into()),
+                ("height", self.full_rect.height().into()),
+                ("scale", scale.into()),
+            ],
         )
     }
 }
@@ -237,6 +270,7 @@ pub struct AppearancePrefs {
     pub border_width_px: u32,
     pub border_opacity_pct: u32,
     pub show_zone_numbers: bool,
+    #[serde(default)]
     pub language: Language,
 }
 
@@ -245,8 +279,6 @@ pub struct UpdatePrefs {
     pub auto_check: bool,
     pub auto_download: bool,
     pub skipped_version: Option<String>,
-    #[serde(skip)]
-    pub last_check_status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -270,6 +302,7 @@ pub struct AppState {
     pub general: GeneralPrefs,
     pub sharing: SharingPrefs,
     pub appearance: AppearancePrefs,
+    pub system_locale: Locale,
     pub updates: UpdatePrefs,
     pub stats: LocalStats,
     /// Optional live draft layout preview pushed by Layout Editor.
@@ -285,7 +318,7 @@ impl AppState {
             monitors.push(MonitorInfo {
                 id: "DISPLAY-1".to_string(),
                 device_name: r"\\.\DISPLAY1".to_string(),
-                friendly_name: "显示器 1".to_string(),
+                name: MonitorName::Number(1),
                 is_primary: true,
                 dpi: 96,
                 full_rect: PixelRect::new(0, 0, 1920, 1080),
@@ -329,13 +362,13 @@ impl AppState {
                 border_width_px: 2,
                 border_opacity_pct: 78,
                 show_zone_numbers: true,
-                language: Language::ZhCn,
+                language: Language::default(),
             },
+            system_locale: Locale::default(),
             updates: UpdatePrefs {
                 auto_check: true,
                 auto_download: false,
                 skipped_version: None,
-                last_check_status: String::new(),
             },
             stats: LocalStats {
                 windows_snapped: 0,
@@ -364,9 +397,17 @@ impl AppState {
         .map(|(action, key)| HotkeyEntry {
             action,
             combo: Some(KeyCombo::ctrl_alt(u32::from(key))),
-            conflict_msg: None,
+            conflict: None,
         })
         .collect()
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.appearance.language.resolve(self.system_locale)
+    }
+
+    pub fn strings(&self) -> Strings {
+        Strings::new(self.locale())
     }
 
     pub fn hotkey_label(&self, action: HotkeyAction) -> Option<String> {
@@ -374,7 +415,7 @@ impl AppState {
             .iter()
             .find(|entry| entry.action == action)?
             .combo
-            .map(|combo| combo.display())
+            .map(|combo| combo.display(self.strings()))
     }
 
     pub fn selected_monitor(&self) -> &MonitorInfo {
@@ -455,27 +496,24 @@ impl AppState {
         added
     }
 
-    pub fn rebind_hotkey(&mut self, action: HotkeyAction, combo: KeyCombo) -> Result<(), String> {
+    pub fn rebind_hotkey(
+        &mut self,
+        action: HotkeyAction,
+        combo: KeyCombo,
+    ) -> Result<(), HotkeyConflict> {
         // Check conflicts with other WindowWings hotkeys
         for entry in &self.hotkeys {
             if entry.action != action && entry.combo == Some(combo) {
-                let conflict = format!(
-                    "{} ({})",
-                    match self.appearance.language {
-                        Language::ZhCn => "与已有快捷键冲突",
-                        Language::EnUs => "Conflicts with",
-                    },
-                    entry.action.label(self.appearance.language)
-                );
+                let conflict = HotkeyConflict::InApp(entry.action);
                 if let Some(target) = self.hotkeys.iter_mut().find(|e| e.action == action) {
-                    target.conflict_msg = Some(conflict.clone());
+                    target.conflict = Some(conflict);
                 }
                 return Err(conflict);
             }
         }
         if let Some(target) = self.hotkeys.iter_mut().find(|e| e.action == action) {
             target.combo = Some(combo);
-            target.conflict_msg = None;
+            target.conflict = None;
         }
         Ok(())
     }
@@ -483,7 +521,7 @@ impl AppState {
     pub fn unbind_hotkey(&mut self, action: HotkeyAction) {
         if let Some(target) = self.hotkeys.iter_mut().find(|e| e.action == action) {
             target.combo = None;
-            target.conflict_msg = None;
+            target.conflict = None;
         }
     }
 
@@ -516,6 +554,44 @@ mod tests {
         let res = state.rebind_hotkey(HotkeyAction::MoveUp, KeyCombo::ctrl_alt(b'A' as u32));
         assert!(res.is_err());
         assert_eq!(state.hotkeys[0].combo, old);
-        assert!(state.hotkeys[0].conflict_msg.is_some());
+        assert!(state.hotkeys[0].conflict.is_some());
+    }
+
+    #[test]
+    fn switching_language_reformats_existing_state() {
+        let mut state = AppState::new(vec![]);
+        let combo = KeyCombo::ctrl_alt(b'A' as u32);
+        let conflict = state
+            .rebind_hotkey(HotkeyAction::MoveUp, combo)
+            .unwrap_err();
+
+        state.appearance.language = Language::EnUs;
+        assert_eq!(
+            conflict.label(state.strings()),
+            "Conflicts with (Move Window Left)"
+        );
+        assert_eq!(
+            state.selected_monitor().display_name(state.strings()),
+            "Display 1"
+        );
+        assert_eq!(
+            state.layouts[2].display_name(state.strings()),
+            "Equal Thirds"
+        );
+
+        state.appearance.language = Language::ZhCn;
+        assert_eq!(
+            conflict.label(state.strings()),
+            "与已有快捷键冲突（向左移动前台窗口）"
+        );
+        assert_eq!(
+            state.selected_monitor().display_name(state.strings()),
+            "显示器 1"
+        );
+        assert_eq!(state.layouts[2].display_name(state.strings()), "等宽三栏");
+
+        state.layouts[2].name_is_custom = true;
+        state.appearance.language = Language::EnUs;
+        assert_eq!(state.layouts[2].display_name(state.strings()), "等宽三栏");
     }
 }

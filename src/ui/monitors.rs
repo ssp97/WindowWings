@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::layout::PixelRect;
-use crate::model::state::MonitorInfo;
+use crate::model::state::{MonitorInfo, MonitorName};
 
 struct EnumCtx {
     items: Vec<MonitorInfo>,
@@ -41,7 +41,7 @@ unsafe extern "system" fn enum_monitor_proc(
         ctx.items.push(MonitorInfo {
             id,
             device_name,
-            friendly_name,
+            name: MonitorName::Device(friendly_name),
             is_primary,
             dpi: if dpi_x == 0 { 96 } else { dpi_x },
             full_rect: PixelRect::new(r.left, r.top, r.right, r.bottom),
@@ -104,8 +104,9 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
 
     let mut used = std::collections::HashSet::new();
     for (idx, m) in ctx.items.iter_mut().enumerate() {
-        if m.friendly_name.is_empty() || m.friendly_name == "Generic PnP Monitor" {
-            m.friendly_name = format!("Display {}", idx + 1);
+        if matches!(&m.name, MonitorName::Device(name) if name.is_empty() || name == "Generic PnP Monitor")
+        {
+            m.name = MonitorName::Number(idx + 1);
         }
         if !used.insert(m.id.clone()) {
             m.id.clone_from(&m.device_name);

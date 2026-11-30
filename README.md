@@ -83,6 +83,8 @@ cargo build --release
 3. **Maximize inside a zone** — Double-click a regular window's title bar to maximize it within its current zone; double-click again to restore its original size and position.
 4. **Share a zone** — Click a zone in the tray flyout preview (or press `Ctrl + Alt + 1`–`3`) to start or stop a mirror window for that region, then select the mirror window in your meeting or streaming app.
 
+The interface follows the Windows display language by default. Choose English or Simplified Chinese in **Settings → Appearance → Interface Language** to switch immediately.
+
 ## Default Shortcuts
 
 All keyboard shortcuts can be rebound or unbound in **Settings → Hotkeys** (with built-in conflict detection).

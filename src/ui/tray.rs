@@ -14,7 +14,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_STRING, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, WM_APP,
 };
 
-use crate::model::i18n::Strings;
 use crate::model::state::{AppState, HotkeyAction};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -114,7 +113,7 @@ impl TrayController {
 
     /// Show native Win32 tray context menu and return selected command ID (0 if dismissed).
     pub fn show_context_menu(hwnd: HWND, state: &AppState, elevated: bool) -> u32 {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return 0;
@@ -129,14 +128,14 @@ impl TrayController {
                 let _ = AppendMenuW(m, flags, id as usize, PCWSTR(wide.as_ptr()));
             };
 
-            let open_label = s.pick("打开快捷控制面板", "Open Quick Flyout");
+            let open_label = &s.text("tray-open-flyout");
             add_item(menu, CMD_OPEN_FLYOUT, open_label, false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
             let active_label = if state.active {
-                s.pick("窗口限制：运行中", "Zone Enforcement: Active")
+                &s.text("tray-enforcement-active")
             } else {
-                s.pick("窗口限制：已暂停", "Zone Enforcement: Paused")
+                &s.text("tray-enforcement-paused")
             };
             let hotkey_label = |title: &str, action| {
                 state
@@ -149,7 +148,7 @@ impl TrayController {
                 &hotkey_label(active_label, HotkeyAction::ToggleActive),
                 state.active,
             );
-            let border_label = s.pick("显示区域边框", "Show Zone Borders");
+            let border_label = &s.text("tray-show-borders");
             add_item(
                 menu,
                 CMD_TOGGLE_BORDERS,
@@ -162,15 +161,20 @@ impl TrayController {
                 let cur_mon = state.selected_monitor();
                 for (idx, layout) in state.layouts.iter().enumerate() {
                     let checked = cur_mon.layout_id == layout.id;
-                    let text = format!("{} ({})", layout.name, layout.zones.len());
+                    let text = s.format(
+                        "tray-layout-name",
+                        [
+                            ("name", layout.display_name(s).into()),
+                            ("count", layout.zones.len().into()),
+                        ],
+                    );
                     add_item(layout_menu, CMD_LAYOUT_BASE + idx as u32, &text, checked);
                 }
-                let sub_label = format!(
-                    "{} ({})",
-                    s.pick("切换布局", "Switch Layout"),
-                    cur_mon.friendly_name
+                let sub_label = s.format(
+                    "tray-switch-layout",
+                    [("monitor", cur_mon.display_name(s).into())],
                 );
-                let wide = HSTRING::from(sub_label);
+                let wide = HSTRING::from(sub_label.as_ref());
                 let _ = AppendMenuW(
                     menu,
                     MF_POPUP,
@@ -188,13 +192,15 @@ impl TrayController {
                         let Ok(submenu) = CreatePopupMenu() else {
                             continue;
                         };
-                        let title = HSTRING::from(&monitor.friendly_name);
+                        let title = HSTRING::from(monitor.display_name(s).as_ref());
                         let _ = AppendMenuW(share_menu, MF_POPUP, submenu.0 as usize, &title);
                         submenu
                     };
                     let layout = state.layout_by_id(&monitor.layout_id);
                     for (zone, _) in layout.zones.iter().enumerate() {
-                        let mut label = format!("{} {}", s.pick("区域", "Zone"), zone + 1);
+                        let mut label = s
+                            .format("zone-number", [("number", (zone + 1).into())])
+                            .into_owned();
                         if let Some(action) = HotkeyAction::SHARE.get(zone) {
                             label = hotkey_label(&label, *action);
                         }
@@ -214,46 +220,31 @@ impl TrayController {
                     add_item(
                         share_menu,
                         CMD_STOP_ALL_SHARING,
-                        s.pick("停止全部区域共享", "Stop All Sharing"),
+                        &s.text("tray-stop-all-sharing"),
                         false,
                     );
                 }
-                let share_title = if state.shared_zones.is_empty() {
-                    s.pick("区域共享", "Region Sharing").to_string()
-                } else {
-                    format!(
-                        "{} ({})",
-                        s.pick("区域共享", "Region Sharing"),
-                        state.shared_zones.len()
-                    )
-                };
-                let wide = HSTRING::from(share_title);
-                let _ = AppendMenuW(
-                    menu,
-                    MF_POPUP,
-                    share_menu.0 as usize,
-                    PCWSTR(wide.as_ptr()),
+                let share_title = s.format(
+                    "tray-region-sharing",
+                    [("count", state.shared_zones.len().into())],
                 );
+                let wide = HSTRING::from(share_title.as_ref());
+                let _ = AppendMenuW(menu, MF_POPUP, share_menu.0 as usize, PCWSTR(wide.as_ptr()));
             }
 
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(menu, CMD_OPEN_EDITOR, s.edit_layout(), false);
-            add_item(menu, CMD_OPEN_SETTINGS, s.settings(), false);
+            add_item(menu, CMD_OPEN_EDITOR, &s.text("edit-layout"), false);
+            add_item(menu, CMD_OPEN_SETTINGS, &s.text("settings"), false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             if !elevated {
                 add_item(
                     menu,
                     CMD_RESTART_ADMIN,
-                    s.pick("以管理员身份重启…", "Restart as administrator…"),
+                    &s.text("tray-restart-admin"),
                     false,
                 );
             }
-            add_item(
-                menu,
-                CMD_EXIT,
-                s.pick("退出 WindowWings", "Exit WindowWings"),
-                false,
-            );
+            add_item(menu, CMD_EXIT, &s.text("tray-exit"), false);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -280,31 +271,30 @@ impl Drop for TrayController {
 }
 
 fn build_tooltip(state: &AppState, elevated: bool) -> String {
-    let s = Strings::new(state.appearance.language);
+    let s = state.strings();
     let title = if elevated {
-        s.pick("WindowWings（管理员）", "WindowWings (Administrator)")
+        s.text("admin-title")
     } else {
-        s.app_name()
+        crate::APP_NAME.into()
     };
-    let status = if state.active {
-        s.status_active()
+    let status = s.text(if state.active {
+        "status-active"
     } else {
-        s.status_paused()
+        "status-paused"
+    });
+    let text = if state.sharing_error {
+        s.format("tray-tooltip-error", [("title", title.into())])
+    } else {
+        s.format(
+            "tray-tooltip",
+            [
+                ("title", title.into()),
+                ("status", status.into()),
+                ("count", state.shared_zones.len().into()),
+            ],
+        )
     };
-    if state.sharing_error {
-        format!(
-            "{title} · {}",
-            s.pick("区域共享失败", "Region sharing failed")
-        )
-    } else if state.shared_zones.is_empty() {
-        format!("{title} · {status}")
-    } else {
-        format!(
-            "{title} · {status} · {} {}",
-            s.sharing_badge(),
-            state.shared_zones.len()
-        )
-    }
+    text.into_owned()
 }
 
 fn make_nid(hwnd: HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {

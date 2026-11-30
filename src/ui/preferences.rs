@@ -63,14 +63,12 @@ impl Config {
                 },
             );
         }
-        let mut updates = state.updates.clone();
-        updates.last_check_status.clear();
         Self {
             version: VERSION,
             general: state.general.clone(),
             sharing: state.sharing.clone(),
             appearance: state.appearance.clone(),
-            updates,
+            updates: state.updates.clone(),
             stats: state.stats.clone(),
             layouts: state.layouts.clone(),
             monitors,

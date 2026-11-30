@@ -46,6 +46,7 @@ use crate::ui::flyout::{
     render_flyout_frame, FlyoutAction, FlyoutView, FLYOUT_HEIGHT_DIP, FLYOUT_WIDTH_DIP,
 };
 use crate::ui::hotkeys::{recorded_combo, Hotkeys, WM_RECORDED_SHORTCUT};
+use crate::ui::locale::windows_ui_locale;
 use crate::ui::monitors::enumerate_monitors;
 use crate::ui::overlay::OverlayManager;
 use crate::ui::preferences::{
@@ -281,6 +282,7 @@ pub fn run() -> windows::core::Result<()> {
 
     let monitors = enumerate_monitors();
     let mut state = AppState::new(monitors);
+    state.system_locale = windows_ui_locale();
     let preferences = SettingsStore::load(&mut state);
     if let Some(active) = restart_active {
         state.active = active;
@@ -293,7 +295,7 @@ pub fn run() -> windows::core::Result<()> {
         }
     }
 
-    let d2d = D2dContext::new()?;
+    let d2d = D2dContext::new(state.locale())?;
     if state.general.launch_on_login {
         if let Err(err) = set_launch_on_login(true) {
             log_error("Updating the login startup command", &err);
@@ -515,10 +517,10 @@ fn open_editor_window() {
     }
 
     let setup = with_app(|app| {
-        let s = Strings::new(app.state.appearance.language);
+        let s = app.state.strings();
         let mon = app.state.selected_monitor();
         (
-            s.editor_title().to_string(),
+            s.text("editor-title").into_owned(),
             mon.dpi,
             mon.work_rect,
             app.palette,
@@ -586,10 +588,10 @@ fn open_settings_window() {
     }
 
     let setup = with_app(|app| {
-        let s = Strings::new(app.state.appearance.language);
+        let s = app.state.strings();
         let mon = app.state.selected_monitor();
         (
-            s.settings_title().to_string(),
+            s.text("settings-title").into_owned(),
             mon.dpi,
             mon.work_rect,
             app.palette,
@@ -670,6 +672,9 @@ fn sync_all_views() {
             app.state.live_preview_layout = None;
         }
 
+        if let Err(err) = app.d2d.set_locale(app.state.locale()) {
+            log_error("Updating the text rendering locale", &err);
+        }
         app.window_manager.sync(&mut app.state);
         app.sharing.reconcile(&mut app.state);
         app.preferences.save(&app.state);
@@ -681,14 +686,14 @@ fn sync_all_views() {
             app.window_manager.highlight.as_ref(),
         );
 
-        let s = Strings::new(app.state.appearance.language);
+        let s = app.state.strings();
         (
             app.palette,
             app.flyout_surf.as_ref().map(|w| w.hwnd),
             app.editor_surf.as_ref().map(|w| w.hwnd),
             app.settings_surf.as_ref().map(|w| w.hwnd),
-            s.editor_title().to_string(),
-            s.settings_title().to_string(),
+            s.text("editor-title").into_owned(),
+            s.text("settings-title").into_owned(),
         )
     });
 
@@ -753,17 +758,14 @@ fn restart_elevated() {
             app.state.active,
             !app.state.shared_zones.is_empty()
                 || app.editor_view.as_ref().is_some_and(|editor| editor.dirty),
-            app.state.appearance.language,
+            app.state.locale(),
         )
     }) else {
         return;
     };
     let s = Strings::new(language);
     if busy {
-        let text = HSTRING::from(s.pick(
-            "重启会结束正在进行的区域共享，并丢弃未保存的布局编辑。是否继续？",
-            "Restarting will end active region sharing and discard unsaved layout edits. Continue?",
-        ));
+        let text = HSTRING::from(s.text("restart-admin-confirm").as_ref());
         if unsafe {
             MessageBoxW(
                 owner,
@@ -781,10 +783,7 @@ fn restart_elevated() {
         Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => {}
         Err(err) => {
             log_error("Restarting as administrator", &err);
-            let text = HSTRING::from(s.pick(
-                "无法以管理员身份重启。",
-                "Could not restart as administrator.",
-            ));
+            let text = HSTRING::from(s.text("restart-admin-failed").as_ref());
             unsafe {
                 MessageBoxW(owner, &text, w!("WindowWings"), MB_ICONERROR);
             }
@@ -865,6 +864,9 @@ unsafe extern "system" fn tray_host_proc(
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             with_app_mut(|app| {
+                if msg == WM_SETTINGCHANGE {
+                    app.state.system_locale = windows_ui_locale();
+                }
                 refresh_monitors_preserving_config(app);
             });
             sync_all_views();
@@ -1409,7 +1411,7 @@ unsafe extern "system" fn editor_proc(
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 with_app_mut(|app| {
                     if let Some(ref mut ed) = app.editor_view {
-                        if ed.handle_char(ch) {
+                        if ed.handle_char(ch, app.state.strings()) {
                             if let Some(ref surf) = app.editor_surf {
                                 surf.invalidate();
                             }
@@ -1807,13 +1809,7 @@ fn handle_settings_action(action: SettingsAction) {
                 app.state.updates.auto_download = !app.state.updates.auto_download;
             }
             SettingsAction::CheckUpdateNow => {
-                let s = Strings::new(app.state.appearance.language);
-                app.state.updates.last_check_status = s
-                    .pick(
-                        "当前构建没有配置更新源。",
-                        "This build has no update source configured.",
-                    )
-                    .to_string();
+                // There is no update source in this build.
             }
             SettingsAction::OpenDiagnostics => match diagnostics_path() {
                 Ok(path) => unsafe {

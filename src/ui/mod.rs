@@ -4,6 +4,7 @@ pub mod d2d;
 pub mod editor;
 pub mod flyout;
 pub mod hotkeys;
+mod locale;
 pub mod monitors;
 pub mod overlay;
 pub mod preferences;

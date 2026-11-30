@@ -17,11 +17,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
+use crate::model::i18n::Locale;
 use crate::model::layout::{Layout, BPS_MAX};
 use crate::ui::theme::{rgba, ThemePalette};
 
@@ -99,63 +100,75 @@ pub struct TextStyles {
     pub badge_lg: IDWriteTextFormat,
 }
 
-pub struct D2dContext {
-    pub factory: ID2D1Factory,
-    pub _dwrite: IDWriteFactory,
-    pub fonts: TextStyles,
-}
-
-impl D2dContext {
-    pub fn new() -> Result<Self> {
+impl TextStyles {
+    fn new(dwrite: &IDWriteFactory, locale: Locale) -> Result<Self> {
+        let language_tag = HSTRING::from(locale.tag());
+        let font_family = match locale {
+            Locale::EnUs => w!("Segoe UI"),
+            Locale::ZhCn => w!("Microsoft YaHei UI"),
+        };
         unsafe {
-            let factory: ID2D1Factory =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-
-            let make_fmt = |size: f32, weight: DWRITE_FONT_WEIGHT, wrap: bool| -> Result<IDWriteTextFormat> {
+            let make_fmt = |size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
                 let fmt = dwrite.CreateTextFormat(
-                    w!("Microsoft YaHei UI"),
+                    font_family,
                     None,
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,
-                    w!("zh-CN"),
+                    &language_tag,
                 )?;
-                fmt.SetWordWrapping(if wrap {
-                    DWRITE_WORD_WRAPPING_WRAP
-                } else {
-                    DWRITE_WORD_WRAPPING_NO_WRAP
-                })?;
-                if !wrap {
-                    if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(&fmt) {
-                        let trim = DWRITE_TRIMMING {
-                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                            delimiter: 0,
-                            delimiterCount: 0,
-                        };
-                        let _ = fmt.SetTrimming(&trim, Some(&sign));
-                    }
+                fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(&fmt) {
+                    let trim = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = fmt.SetTrimming(&trim, Some(&sign));
                 }
                 Ok(fmt)
             };
 
-            let fonts = TextStyles {
-                title: make_fmt(17.0, DWRITE_FONT_WEIGHT_BOLD, false)?,
-                heading: make_fmt(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
-                body: make_fmt(12.5, DWRITE_FONT_WEIGHT_REGULAR, false)?,
-                body_bold: make_fmt(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
-                caption: make_fmt(11.0, DWRITE_FONT_WEIGHT_REGULAR, false)?,
-                micro: make_fmt(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?,
-                badge_lg: make_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD, false)?,
-            };
-
             Ok(Self {
-                factory,
-                _dwrite: dwrite,
-                fonts,
+                title: make_fmt(17.0, DWRITE_FONT_WEIGHT_BOLD)?,
+                heading: make_fmt(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                body: make_fmt(12.5, DWRITE_FONT_WEIGHT_REGULAR)?,
+                body_bold: make_fmt(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                caption: make_fmt(11.0, DWRITE_FONT_WEIGHT_REGULAR)?,
+                micro: make_fmt(10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                badge_lg: make_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD)?,
             })
         }
+    }
+}
+
+pub struct D2dContext {
+    pub factory: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    locale: Locale,
+    pub fonts: TextStyles,
+}
+
+impl D2dContext {
+    pub fn new(locale: Locale) -> Result<Self> {
+        let factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let fonts = TextStyles::new(&dwrite, locale)?;
+        Ok(Self {
+            factory,
+            dwrite,
+            locale,
+            fonts,
+        })
+    }
+
+    pub fn set_locale(&mut self, locale: Locale) -> Result<()> {
+        if self.locale != locale {
+            self.fonts = TextStyles::new(&self.dwrite, locale)?;
+            self.locale = locale;
+        }
+        Ok(())
     }
 
     pub fn create_hwnd_target(&self, hwnd: HWND, dpi: u32) -> Result<ID2D1HwndRenderTarget> {

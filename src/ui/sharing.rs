@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +31,6 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::model::i18n::Strings;
 use crate::model::layout::PixelRect;
 use crate::model::state::{AppState, CaptureBackend, MonitorInfo};
 
@@ -62,7 +62,7 @@ impl SharingManager {
             return;
         };
         let origin = mirror_origin(state);
-        let title = mirror_title(state, monitor, zone);
+        let title = mirror_title(state, &monitor.display_name(state.strings()), zone).into_owned();
         match self.start(monitor, state.sharing.backend, zone, crop, origin, &title) {
             Ok(()) => {
                 if unsafe { SetTimer(self.host, CAPTURE_TIMER, 33, None) } == 0 {
@@ -115,7 +115,10 @@ impl SharingManager {
                 state.is_zone_shared(monitor_id, zone)
                     && crop_for(state, monitor, zone) == Some(mirror.crop)
                     && mirror.park(origin)
-                    && mirror.rename(mirror_title(state, monitor, zone))
+                    && mirror.rename(
+                        mirror_title(state, &monitor.display_name(state.strings()), zone)
+                            .into_owned(),
+                    )
             });
             !output.mirrors.is_empty()
         });
@@ -207,14 +210,14 @@ fn mirror_origin(state: &AppState) -> (i32, i32) {
     (right + 32, top)
 }
 
-fn mirror_title(state: &AppState, monitor: &MonitorInfo, zone: usize) -> String {
-    let strings = Strings::new(state.appearance.language);
-    format!(
-        "{} · {} · {} {}",
-        state.sharing.mirror_title_prefix,
-        monitor.friendly_name,
-        strings.pick("区域", "Zone"),
-        zone + 1
+pub(super) fn mirror_title(state: &AppState, monitor_name: &str, zone: usize) -> Cow<'static, str> {
+    state.strings().format(
+        "mirror-title",
+        [
+            ("prefix", state.sharing.mirror_title_prefix.as_str().into()),
+            ("monitor", monitor_name.into()),
+            ("number", (zone + 1).into()),
+        ],
     )
 }
 

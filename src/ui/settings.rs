@@ -1,9 +1,12 @@
-use crate::model::i18n::{Language, Strings};
+use std::borrow::Cow;
+
+use crate::model::i18n::Language;
 use crate::model::state::{AccentPreset, AppState, CaptureBackend, HotkeyAction, ThemeMode};
 use crate::ui::d2d::{
     para_align_center, text_align_center, text_align_left, CursorKind, D2dContext, HitRegion,
     Painter, RectF,
 };
+use crate::ui::sharing::mirror_title;
 use crate::ui::theme::{rgba, ThemePalette};
 
 pub const SETTINGS_DEFAULT_W: f32 = 860.0;
@@ -99,7 +102,7 @@ impl SettingsView {
 
     pub fn render(&mut self, p: &Painter, state: &AppState, width: f32, height: f32) {
         self.hits.clear();
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         let is_hovered = |act: &SettingsAction| self.hovered.as_ref() == Some(act);
 
         p.fill_rect(RectF::new(0.0, 0.0, width, height), p.palette.bg_canvas);
@@ -113,7 +116,7 @@ impl SettingsView {
 
         p.draw_brand_mark(RectF::new(16.0, 16.0, 28.0, 28.0), state.active);
         p.draw_text(
-            s.app_name(),
+            crate::APP_NAME,
             RectF::new(52.0, 16.0, 136.0, 28.0),
             &p.d2d.fonts.heading,
             p.palette.text_primary,
@@ -122,12 +125,12 @@ impl SettingsView {
         );
 
         let nav_items = [
-            (SettingsTab::General, s.nav_general()),
-            (SettingsTab::Monitors, s.nav_monitors()),
-            (SettingsTab::Hotkeys, s.nav_hotkeys()),
-            (SettingsTab::Sharing, s.nav_sharing()),
-            (SettingsTab::Appearance, s.nav_appearance()),
-            (SettingsTab::About, s.nav_about()),
+            (SettingsTab::General, &s.text("nav-general")),
+            (SettingsTab::Monitors, &s.text("nav-monitors")),
+            (SettingsTab::Hotkeys, &s.text("nav-hotkeys")),
+            (SettingsTab::Sharing, &s.text("nav-sharing")),
+            (SettingsTab::Appearance, &s.text("nav-appearance")),
+            (SettingsTab::About, &s.text("nav-about")),
         ];
 
         let mut ny = 64.0;
@@ -174,7 +177,10 @@ impl SettingsView {
 
         // Bottom version watermark in nav
         p.draw_text(
-            &format!("v{} · Win32 + D2D", env!("CARGO_PKG_VERSION")),
+            &s.format(
+                "settings-version",
+                [("version", env!("CARGO_PKG_VERSION").into())],
+            ),
             RectF::new(16.0, height - 30.0, nav_w - 32.0, 20.0),
             &p.d2d.fonts.micro,
             p.palette.text_secondary,
@@ -282,17 +288,14 @@ impl SettingsView {
     }
 
     fn render_general(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         self.render_page_title(
             p,
             x,
             y,
             w,
-            s.nav_general(),
-            s.pick(
-                "启动行为、窗口限制策略与配置文件位置",
-                "Startup behavior, enforcement rules, and settings location",
-            ),
+            &s.text("nav-general"),
+            &s.text("general-description"),
         );
 
         *y += self.draw_toggle_row(
@@ -300,8 +303,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("关闭窗口时收起到系统托盘", "Minimize to tray on close"),
-            s.pick("保持后台运行，可随时通过托盘或快捷键唤醒", "Keep running in tray for quick access"),
+            &s.text("minimize-on-close"),
+            &s.text("minimize-on-close-description"),
             state.general.minimize_to_tray_on_close,
             SettingsAction::ToggleMinimizeOnClose,
         );
@@ -310,8 +313,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("启动时最小化到托盘", "Start minimized to tray"),
-            s.pick("程序启动时不主动弹出控制卡片", "Launch silently without opening flyout"),
+            &s.text("start-minimized"),
+            &s.text("start-minimized-description"),
             state.general.start_minimized,
             SettingsAction::ToggleStartMinimized,
         );
@@ -320,8 +323,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("随 Windows 登录自动启动", "Launch at Windows sign-in"),
-            s.pick("写入当前用户启动项 HKCU\\...\\Run（与自动启用限制独立）", "Register in HKCU\\...\\Run (independent of auto-enable)"),
+            &s.text("launch-on-login"),
+            &s.text("launch-on-login-description"),
             state.general.launch_on_login,
             SettingsAction::ToggleLaunchOnLogin,
         );
@@ -330,11 +333,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("启动时以管理员身份运行", "Run as administrator on startup"),
-            s.pick(
-                "下次启动时请求 Windows 权限，用于管理任务管理器等窗口",
-                "Request Windows permission to manage elevated windows on launch",
-            ),
+            &s.text("run-as-administrator"),
+            &s.text("run-as-administrator-description"),
             state.general.run_as_administrator,
             SettingsAction::ToggleRunAsAdministrator,
         );
@@ -343,11 +343,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("启动后自动启用窗口限制", "Enable zone enforcement on startup"),
-            s.pick(
-                "WindowWings 启动完成即开始接管已启用的显示器",
-                "Automatically activate zones when WindowWings starts",
-            ),
+            &s.text("enable-on-startup"),
+            &s.text("enable-on-startup-description"),
             state.general.enable_on_startup,
             SettingsAction::ToggleEnableOnStartup,
         );
@@ -356,8 +353,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("最大化优先使用进入前窗口所在区域", "Maximize uses pre-maximize zone"),
-            s.pick("确保普通窗口最大化与还原时留在原区域", "Keep maximized windows anchored to their previous zone"),
+            &s.text("maximize-previous-zone"),
+            &s.text("maximize-previous-zone-description"),
             state.general.maximize_uses_pre_position,
             SettingsAction::ToggleMaximizePrePos,
         );
@@ -366,8 +363,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("F11 全屏使用鼠标指针所在区域", "F11 fullscreen uses cursor zone"),
-            s.pick("适用于 Chrome / Edge / Firefox 与无边框全屏应用", "Applies to Chromium/Firefox F11 and borderless fullscreen"),
+            &s.text("fullscreen-cursor-zone"),
+            &s.text("fullscreen-cursor-zone-description"),
             state.general.f11_uses_cursor_zone,
             SettingsAction::ToggleF11CursorZone,
         );
@@ -377,7 +374,7 @@ impl SettingsView {
         let cfg_card = RectF::new(x, *y, w, 64.0);
         p.draw_card(cfg_card);
         p.draw_text(
-            s.pick("配置文件路径（版本化原子保存）", "Settings File (Versioned Atomic Save)"),
+            &s.text("settings-file"),
             RectF::new(x + 14.0, *y + 10.0, w - 28.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -396,17 +393,14 @@ impl SettingsView {
     }
 
     fn render_monitors(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         self.render_page_title(
             p,
             x,
             y,
             w,
-            s.nav_monitors(),
-            s.pick(
-                "按物理拓扑可视化选择显示器，并独立配置布局与任务栏覆盖",
-                "Select displays in physical topology and configure each independently",
-            ),
+            &s.text("nav-monitors"),
+            &s.text("monitors-description"),
         );
 
         // Multi-monitor virtual desktop topology diagram
@@ -499,10 +493,12 @@ impl SettingsView {
         let info_card = RectF::new(x, *y, w, 58.0);
         p.draw_card(info_card);
         p.draw_text(
-            &format!(
-                "{}  ({})",
-                mon.friendly_name,
-                mon.device_name
+            &s.format(
+                "display-device-info",
+                [
+                    ("name", mon.display_name(s).into()),
+                    ("device", mon.device_name.as_str().into()),
+                ],
             ),
             RectF::new(x + 14.0, *y + 9.0, w - 160.0, 20.0),
             &p.d2d.fonts.body_bold,
@@ -511,12 +507,13 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            &format!(
-                "{} · {} ({}, {})",
-                mon.resolution_label(),
-                s.pick("坐标", "Position"),
-                mon.full_rect.left,
-                mon.full_rect.top
+            &s.format(
+                "monitor-position",
+                [
+                    ("resolution", mon.resolution_label(s).into()),
+                    ("x", mon.full_rect.left.into()),
+                    ("y", mon.full_rect.top.into()),
+                ],
             ),
             RectF::new(x + 14.0, *y + 31.0, w - 160.0, 18.0),
             &p.d2d.fonts.caption,
@@ -527,7 +524,7 @@ impl SettingsView {
         let edit_btn = RectF::new(x + w - 122.0, *y + 14.0, 108.0, 30.0);
         p.draw_button(
             edit_btn,
-            s.edit_layout(),
+            &s.text("edit-layout"),
             true,
             false,
             self.hovered.as_ref() == Some(&SettingsAction::OpenEditorFromSettings),
@@ -545,11 +542,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick(
-                "在此显示器上启用 WindowWings",
-                "Enable WindowWings on this monitor",
-            ),
-            s.pick("停用后此显示器窗口不受区域限制影响", "Disable zone enforcement on this display"),
+            &s.text("enable-monitor"),
+            &s.text("enable-monitor-description"),
             mon.enabled,
             SettingsAction::ToggleMonitorEnabled(idx),
         );
@@ -558,8 +552,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("区域覆盖任务栏", "Zones cover taskbar"),
-            s.pick("开启后区域延伸至完整屏幕高度（含任务栏）", "Extend zones across full monitor bounds including taskbar"),
+            &s.text("monitor-cover-taskbar"),
+            &s.text("monitor-cover-taskbar-description"),
             mon.cover_taskbar,
             SettingsAction::ToggleMonitorCoverTaskbar(idx),
         );
@@ -568,7 +562,7 @@ impl SettingsView {
         let lay_card = RectF::new(x, *y, w, 92.0);
         p.draw_card(lay_card);
         p.draw_text(
-            s.pick("绑定布局", "Assigned Layout"),
+            &s.text("assigned-layout"),
             RectF::new(x + 14.0, *y + 10.0, 200.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -583,7 +577,12 @@ impl SettingsView {
             let pr = RectF::new(x + 14.0 + li as f32 * (pw + gap), *y + 42.0, pw, 34.0);
             let active = mon.layout_id == lay.id;
             let act = SettingsAction::SetMonitorLayout(idx, lay.id.clone());
-            p.draw_pill(pr, &lay.name, active, self.hovered.as_ref() == Some(&act));
+            p.draw_pill(
+                pr,
+                &lay.display_name(s),
+                active,
+                self.hovered.as_ref() == Some(&act),
+            );
             self.hits.push(HitRegion {
                 rect: pr,
                 action: act,
@@ -594,24 +593,21 @@ impl SettingsView {
     }
 
     fn render_hotkeys(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         let title_y = *y;
         self.render_page_title(
             p,
             x,
             y,
             w - 130.0,
-            s.nav_hotkeys(),
-            s.pick(
-                "点击任意快捷键槽位并按下新组合键，按 Esc 取消录制",
-                "Click a shortcut slot and press a new key combo (Esc to cancel)",
-            ),
+            &s.text("nav-hotkeys"),
+            &s.text("hotkeys-description"),
         );
 
         let reset_btn = RectF::new(x + w - 118.0, title_y + 8.0, 118.0, 30.0);
         p.draw_button(
             reset_btn,
-            s.pick("恢复默认快捷键", "Reset Defaults"),
+            &s.text("reset-hotkeys"),
             false,
             false,
             self.hovered.as_ref() == Some(&SettingsAction::ResetHotkeys),
@@ -624,9 +620,9 @@ impl SettingsView {
         });
 
         let group_titles = [
-            s.pick("窗口移动与跨屏", "Window Movement"),
-            s.pick("全局控制", "Global Controls"),
-            s.pick("区域共享（当前前台窗口所在屏）", "Region Sharing (Active Monitor)"),
+            &s.text("hotkey-group-movement"),
+            &s.text("hotkey-group-global"),
+            &s.text("hotkey-group-sharing"),
         ];
 
         for (g_idx, g_title) in group_titles.iter().enumerate() {
@@ -638,13 +634,13 @@ impl SettingsView {
                 .iter()
                 .filter(|e| e.action.group_index() == g_idx)
             {
-                let has_conflict = entry.conflict_msg.is_some();
+                let has_conflict = entry.conflict.is_some();
                 let row_h = if has_conflict { 62.0 } else { 46.0 };
                 let card = RectF::new(x, *y, w, row_h);
                 p.draw_card(card);
 
                 p.draw_text(
-                    entry.action.label(state.appearance.language),
+                    &entry.action.label(s),
                     RectF::new(x + 14.0, *y + 11.0, w - 250.0, 22.0),
                     &p.d2d.fonts.body_bold,
                     p.palette.text_primary,
@@ -652,9 +648,9 @@ impl SettingsView {
                     para_align_center(),
                 );
 
-                if let Some(ref msg) = entry.conflict_msg {
+                if let Some(conflict) = entry.conflict {
                     p.draw_text(
-                        msg,
+                        &conflict.label(s),
                         RectF::new(x + 14.0, *y + 35.0, w - 250.0, 18.0),
                         &p.d2d.fonts.caption,
                         p.palette.status_danger,
@@ -666,11 +662,11 @@ impl SettingsView {
                 let recording = self.recording_hotkey == Some(entry.action);
                 let slot_r = RectF::new(x + w - 224.0, *y + 8.0, 148.0, 30.0);
                 let slot_text = if recording {
-                    s.pick("请按下组合键…", "Press keys…").to_string()
+                    s.text("record-hotkey").into_owned()
                 } else if let Some(c) = entry.combo {
-                    c.display()
+                    c.display(s)
                 } else {
-                    s.pick("未绑定", "Unbound").to_string()
+                    s.text("unbound-hotkey").into_owned()
                 };
                 let rec_act = SettingsAction::StartRecordHotkey(entry.action);
                 p.draw_pill(
@@ -689,7 +685,7 @@ impl SettingsView {
                 let clr_act = SettingsAction::UnbindHotkey(entry.action);
                 p.draw_button(
                     clr_r,
-                    s.pick("清除", "Clear"),
+                    &s.text("clear-hotkey"),
                     false,
                     false,
                     self.hovered.as_ref() == Some(&clr_act),
@@ -710,24 +706,21 @@ impl SettingsView {
     }
 
     fn render_sharing(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         self.render_page_title(
             p,
             x,
             y,
             w,
-            s.nav_sharing(),
-            s.pick(
-                "把单个区域作为独立镜像窗口共享给会议与直播软件（Zoom / Teams / Meet / OBS）",
-                "Share individual zones as dedicated mirror windows for Zoom, Teams, Meet, and OBS",
-            ),
+            &s.text("nav-sharing"),
+            &s.text("sharing-description"),
         );
 
         // Capture backend card
         let cap_card = RectF::new(x, *y, w, 90.0);
         p.draw_card(cap_card);
         p.draw_text(
-            s.pick("图形采集后端", "Capture Backend"),
+            &s.text("capture-backend"),
             RectF::new(x + 14.0, *y + 10.0, 260.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -735,9 +728,12 @@ impl SettingsView {
             para_align_center(),
         );
         let backends = [
-            (CaptureBackend::Auto, s.pick("自动优先 (推荐)", "Auto (Recommended)")),
-            (CaptureBackend::WindowsGraphicsCapture, "Windows Graphics Capture"),
-            (CaptureBackend::DxgiDuplication, "DXGI Desktop Duplication"),
+            (CaptureBackend::Auto, &s.text("capture-auto")),
+            (
+                CaptureBackend::WindowsGraphicsCapture,
+                &s.text("capture-wgc"),
+            ),
+            (CaptureBackend::DxgiDuplication, &s.text("capture-dxgi")),
         ];
         let bw = (w - 44.0) / 3.0;
         for (bi, (b, label)) in backends.into_iter().enumerate() {
@@ -762,8 +758,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("在被共享区域显示本地指示徽章", "Show local LIVE badge on shared zones"),
-            s.pick("仅在本地屏幕提醒当前共享状态，不干扰视线", "Remind you locally which zones are live"),
+            &s.text("show-sharing-badge"),
+            &s.text("show-sharing-badge-description"),
             state.sharing.show_local_badge,
             SettingsAction::ToggleShowLocalBadge,
         );
@@ -772,8 +768,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("从屏幕采集中排除本地浮层与边框", "Exclude local overlays from capture"),
-            s.pick("启用 WDA_EXCLUDEFROMCAPTURE，防止区域边框和 LIVE 标记泄入画面", "Uses WDA_EXCLUDEFROMCAPTURE so local overlays never leak into streams"),
+            &s.text("exclude-overlay"),
+            &s.text("exclude-overlay-description"),
             state.sharing.exclude_overlay_from_capture,
             SettingsAction::ToggleExcludeFromCapture,
         );
@@ -781,7 +777,7 @@ impl SettingsView {
         let title = RectF::new(x, *y, w, 58.0);
         p.draw_card(title);
         p.draw_text(
-            s.pick("镜像窗口标题前缀", "Mirror window title prefix"),
+            &s.text("mirror-title-prefix"),
             RectF::new(x + 14.0, *y + 8.0, w - 28.0, 18.0),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
@@ -806,11 +802,11 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            if editing {
-                s.pick("回车保存 · Esc 取消", "Enter to save · Esc to cancel")
+            &s.text(if editing {
+                "save-edit-hint"
             } else {
-                s.pick("点击编辑", "Click to edit")
-            },
+                "edit-hint"
+            }),
             RectF::new(x + w - 162.0, *y + 27.0, 148.0, 22.0),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
@@ -826,10 +822,7 @@ impl SettingsView {
 
         if state.sharing_error {
             p.draw_text(
-                s.pick(
-                    "区域共享失败。详情见关于页的诊断日志。",
-                    "Region sharing failed. See diagnostics in About.",
-                ),
+                &s.text("sharing-failed-detail"),
                 RectF::new(x, *y, w, 24.0),
                 &p.d2d.fonts.body,
                 p.palette.status_danger,
@@ -842,10 +835,9 @@ impl SettingsView {
         // Active sessions list
         *y += 6.0;
         p.draw_section_label(
-            &format!(
-                "{} ({})",
-                s.pick("当前活跃共享会话", "Active Sharing Sessions"),
-                state.shared_zones.len()
+            &s.format(
+                "active-sharing-sessions",
+                [("count", state.shared_zones.len().into())],
             ),
             x,
             *y,
@@ -855,7 +847,7 @@ impl SettingsView {
             let stop_all = RectF::new(x + w - 86.0, *y - 4.0, 86.0, 24.0);
             p.draw_button(
                 stop_all,
-                s.stop_all(),
+                &s.text("stop-all"),
                 false,
                 true,
                 self.hovered.as_ref() == Some(&SettingsAction::StopAllSharing),
@@ -873,10 +865,7 @@ impl SettingsView {
             let empty_c = RectF::new(x, *y, w, 68.0);
             p.draw_card(empty_c);
             p.draw_text(
-                s.pick(
-                    "当前无活跃共享。可在托盘卡片中开启一个区域。",
-                    "No active shares. Start a zone from the tray flyout.",
-                ),
+                &s.text("no-sharing-sessions"),
                 empty_c,
                 &p.d2d.fonts.body,
                 p.palette.text_secondary,
@@ -894,17 +883,10 @@ impl SettingsView {
                     .monitors
                     .iter()
                     .find(|m| m.id == mid)
-                    .map(|m| m.friendly_name.as_str())
-                    .unwrap_or(&mid);
+                    .map_or_else(|| Cow::Borrowed(mid.as_str()), |m| m.display_name(s));
                 p.fill_circle(x + 18.0, *y + 26.0, 4.5, p.palette.status_danger);
                 p.draw_text(
-                    &format!(
-                        "{} · {} · {} {}",
-                        state.sharing.mirror_title_prefix,
-                        mon_name,
-                        s.pick("区域", "Zone"),
-                        zi + 1
-                    ),
+                    &mirror_title(state, &mon_name, zi),
                     RectF::new(x + 32.0, *y + 8.0, w - 130.0, 20.0),
                     &p.d2d.fonts.body_bold,
                     p.palette.text_primary,
@@ -912,7 +894,7 @@ impl SettingsView {
                     para_align_center(),
                 );
                 p.draw_text(
-                    s.pick("镜像窗口就绪 · 可被会议/直播软件选取", "Mirror window ready for meeting/streaming apps"),
+                    &s.text("mirror-ready"),
                     RectF::new(x + 32.0, *y + 28.0, w - 130.0, 16.0),
                     &p.d2d.fonts.caption,
                     p.palette.text_secondary,
@@ -924,7 +906,7 @@ impl SettingsView {
                 let act = SettingsAction::StopShareSession(mid, zi);
                 p.draw_button(
                     stop_r,
-                    s.pick("停止", "Stop"),
+                    &s.text("stop-sharing"),
                     false,
                     true,
                     self.hovered.as_ref() == Some(&act),
@@ -941,24 +923,21 @@ impl SettingsView {
     }
 
     fn render_appearance(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         self.render_page_title(
             p,
             x,
             y,
             w,
-            s.nav_appearance(),
-            s.pick(
-                "自定义深浅主题、强调色、桌面区域边框与界面语言",
-                "Customize theme, accent color, desktop zone overlay style, and language",
-            ),
+            &s.text("nav-appearance"),
+            &s.text("appearance-description"),
         );
 
         // Theme Mode
         let theme_card = RectF::new(x, *y, w, 86.0);
         p.draw_card(theme_card);
         p.draw_text(
-            s.pick("主题模式", "Theme Mode"),
+            &s.text("theme-mode"),
             RectF::new(x + 14.0, *y + 10.0, 200.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -966,9 +945,9 @@ impl SettingsView {
             para_align_center(),
         );
         let themes = [
-            (ThemeMode::System, s.pick("跟随系统", "Follow System")),
-            (ThemeMode::Light, s.pick("浅色", "Light")),
-            (ThemeMode::Dark, s.pick("深色", "Dark")),
+            (ThemeMode::System, &s.text("follow-system")),
+            (ThemeMode::Light, &s.text("theme-light")),
+            (ThemeMode::Dark, &s.text("theme-dark")),
         ];
         let tw = (w - 44.0) / 3.0;
         for (ti, (tm, label)) in themes.into_iter().enumerate() {
@@ -992,7 +971,7 @@ impl SettingsView {
         let acc_card = RectF::new(x, *y, w, 78.0);
         p.draw_card(acc_card);
         p.draw_text(
-            s.pick("强调色", "Accent Color"),
+            &s.text("accent-color"),
             RectF::new(x + 14.0, *y + 10.0, 200.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -1024,7 +1003,7 @@ impl SettingsView {
         let ov_card = RectF::new(x, *y, w, 98.0);
         p.draw_card(ov_card);
         p.draw_text(
-            s.pick("桌面区域边框样式", "Desktop Zone Border Style"),
+            &s.text("zone-border-style"),
             RectF::new(x + 14.0, *y + 10.0, 240.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -1037,7 +1016,7 @@ impl SettingsView {
         p.draw_text(
             &format!(
                 "{}: {} px",
-                s.pick("边框线宽", "Border Width"),
+                &s.text("border-width"),
                 state.appearance.border_width_px
             ),
             RectF::new(x + 14.0, row1_y, 170.0, 24.0),
@@ -1058,7 +1037,7 @@ impl SettingsView {
         p.draw_text(
             &format!(
                 "{}: {}%",
-                s.pick("不透明度", "Opacity"),
+                &s.text("border-opacity"),
                 state.appearance.border_opacity_pct
             ),
             RectF::new(x + 14.0, row2_y, 170.0, 24.0),
@@ -1080,8 +1059,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("在桌面边框浮层中显示区域编号与像素尺寸", "Show zone numbers & pixel size on overlay"),
-            s.pick("便于核对各区域快捷键编号与精确分辨率", "Displays zone index and pixel dimensions on desktop borders"),
+            &s.text("show-zone-numbers"),
+            &s.text("show-zone-numbers-description"),
             state.appearance.show_zone_numbers,
             SettingsAction::ToggleShowZoneNumbers,
         );
@@ -1090,21 +1069,21 @@ impl SettingsView {
         let lang_card = RectF::new(x, *y, w, 82.0);
         p.draw_card(lang_card);
         p.draw_text(
-            s.pick("界面语言", "Interface Language"),
+            &s.text("interface-language"),
             RectF::new(x + 14.0, *y + 10.0, 200.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
             text_align_left(),
             para_align_center(),
         );
-        let langs = [Language::ZhCn, Language::EnUs];
-        let lw = (w - 36.0) / 2.0;
+        let langs = Language::ALL;
+        let lw = (w - 28.0 - 8.0 * (langs.len() - 1) as f32) / langs.len() as f32;
         for (li, lang) in langs.into_iter().enumerate() {
             let lr = RectF::new(x + 14.0 + li as f32 * (lw + 8.0), *y + 38.0, lw, 32.0);
             let act = SettingsAction::SetLanguage(lang);
             p.draw_pill(
                 lr,
-                lang.label(),
+                &lang.label(s),
                 state.appearance.language == lang,
                 self.hovered.as_ref() == Some(&act),
             );
@@ -1118,17 +1097,14 @@ impl SettingsView {
     }
 
     fn render_about(&mut self, p: &Painter, state: &AppState, x: f32, y: &mut f32, w: f32) {
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         self.render_page_title(
             p,
             x,
             y,
             w,
-            s.nav_about(),
-            s.pick(
-                "版本信息、仅本机保存的使用统计与更新检查",
-                "Version details, local-only usage stats, and update preferences",
-            ),
+            &s.text("nav-about"),
+            &s.text("about-description"),
         );
 
         // Hero app info card
@@ -1136,7 +1112,10 @@ impl SettingsView {
         p.draw_card(hero);
         p.draw_brand_mark(RectF::new(x + 16.0, *y + 18.0, 54.0, 54.0), true);
         p.draw_text(
-            &format!("WindowWings v{}", env!("CARGO_PKG_VERSION")),
+            &s.format(
+                "about-version",
+                [("version", env!("CARGO_PKG_VERSION").into())],
+            ),
             RectF::new(x + 84.0, *y + 18.0, w - 100.0, 24.0),
             &p.d2d.fonts.title,
             p.palette.text_primary,
@@ -1144,10 +1123,7 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            s.pick(
-                "原生 Rust + Win32 + Direct2D 便携桌面分区与区域共享工具",
-                "Native Rust + Win32 + Direct2D display zone & region sharing utility",
-            ),
+            &s.text("about-tagline"),
             RectF::new(x + 84.0, *y + 44.0, w - 100.0, 20.0),
             &p.d2d.fonts.body,
             p.palette.text_secondary,
@@ -1155,7 +1131,7 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            "Windows 10 / 11 x64 · Zero External Runtime",
+            &s.text("about-platform"),
             RectF::new(x + 84.0, *y + 64.0, w - 100.0, 18.0),
             &p.d2d.fonts.micro,
             p.palette.accent,
@@ -1180,7 +1156,7 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            s.pick("累计窗口摆放次数（仅本机）", "Windows Snapped (Local Only)"),
+            &s.text("windows-snapped"),
             RectF::new(st1.x + 16.0, st1.y + 44.0, st1.w - 32.0, 18.0),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
@@ -1197,7 +1173,7 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            s.pick("累计区域共享次数（仅本机）", "Regions Shared (Local Only)"),
+            &s.text("regions-shared"),
             RectF::new(st2.x + 16.0, st2.y + 44.0, st2.w - 32.0, 18.0),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
@@ -1211,11 +1187,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("自动检查更新", "Automatically check for updates"),
-            s.pick(
-                "配置更新源后生效",
-                "Applies once an update source is configured",
-            ),
+            &s.text("auto-check-updates"),
+            &s.text("update-source-required"),
             state.updates.auto_check,
             SettingsAction::ToggleAutoCheckUpdate,
         );
@@ -1224,14 +1197,8 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick(
-                "发现新版本时自动后台下载",
-                "Auto-download updates in background",
-            ),
-            s.pick(
-                "配置更新源后生效",
-                "Applies once an update source is configured",
-            ),
+            &s.text("auto-download-updates"),
+            &s.text("update-source-required"),
             state.updates.auto_download,
             SettingsAction::ToggleAutoDownloadUpdate,
         );
@@ -1240,14 +1207,7 @@ impl SettingsView {
         let upd_card = RectF::new(x, *y, w, 58.0);
         p.draw_card(upd_card);
         p.draw_text(
-            if state.updates.last_check_status.is_empty() {
-                s.pick(
-                    "当前构建没有配置更新源。",
-                    "This build has no update source configured.",
-                )
-            } else {
-                &state.updates.last_check_status
-            },
+            &s.text("update-source-unavailable"),
             RectF::new(x + 14.0, *y + 18.0, w - 148.0, 22.0),
             &p.d2d.fonts.body,
             p.palette.text_secondary,
@@ -1257,7 +1217,7 @@ impl SettingsView {
         let chk_btn = RectF::new(x + w - 126.0, *y + 14.0, 112.0, 30.0);
         p.draw_button(
             chk_btn,
-            s.pick("立即检查更新", "Check Now"),
+            &s.text("check-now"),
             true,
             false,
             self.hovered.as_ref() == Some(&SettingsAction::CheckUpdateNow),
@@ -1272,7 +1232,7 @@ impl SettingsView {
         let diagnostics = RectF::new(x, *y, 164.0, 32.0);
         p.draw_button(
             diagnostics,
-            s.pick("打开诊断日志", "Open Diagnostics Log"),
+            &s.text("open-diagnostics"),
             false,
             false,
             self.hovered.as_ref() == Some(&SettingsAction::OpenDiagnostics),

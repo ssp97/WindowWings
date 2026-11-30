@@ -16,7 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::model::i18n::Strings;
 use crate::model::state::{AppState, MonitorInfo};
 use crate::ui::d2d::{
     para_align_center, text_align_center, D2dContext, Painter, RectF,
@@ -195,7 +194,7 @@ fn render_monitor_overlay(
     let width = bounds.width().max(1);
     let height = bounds.height().max(1);
     let scale = monitor.dpi as f32 / 96.0;
-    let s = Strings::new(state.appearance.language);
+    let s = state.strings();
     let layout = if highlight.is_some() {
         state.layout_by_id(&monitor.layout_id)
     } else {
@@ -328,7 +327,7 @@ fn render_monitor_overlay(
                         p.fill_round_rect(tag, 13.0, rgba(0xDC2626, 0.92));
                         p.fill_circle(tag.x + 14.0, tag.y + 13.0, 4.0, rgba(0xFFFFFF, 1.0));
                         p.draw_text(
-                            &format!("{} · {} {}", s.sharing_badge(), s.pick("区域", "Z"), idx + 1),
+                            &s.format("overlay-shared-zone", [("number", (idx + 1).into())]),
                             RectF::new(tag.x + 22.0, tag.y, tag.w - 28.0, tag.h),
                             &d2d.fonts.micro,
                             rgba(0xFFFFFF, 1.0),

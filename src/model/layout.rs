@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+
+use crate::model::i18n::Strings;
+
 /// Basis points scale: 10_000 == 100.00%.
 /// Using integer basis points guarantees exact shared boundaries with zero float drift.
 pub const BPS_MAX: i32 = 10_000;
@@ -128,22 +132,41 @@ pub struct Layout {
     pub id: String,
     pub name: String,
     pub builtin_key: Option<String>,
+    #[serde(default)]
+    pub name_is_custom: bool,
     pub zones: Vec<ZoneRect>,
 }
 
 impl Layout {
+    pub fn display_name(&self, strings: Strings) -> Cow<'_, str> {
+        // Settings from earlier versions stored the default preset names as text.
+        if !self.name_is_custom {
+            let key = match (self.builtin_key.as_deref(), self.name.as_str()) {
+                (Some("preset-100"), "100%") => "preset-100",
+                (Some("preset-50-50"), "50 / 50") => "preset-50-50",
+                (Some("preset-thirds"), "等宽三栏") => "preset-thirds",
+                (Some("preset-25-50-25"), "25 / 50 / 25") => "preset-25-50-25",
+                _ => return Cow::Borrowed(&self.name),
+            };
+            return strings.text(key);
+        }
+        Cow::Borrowed(&self.name)
+    }
+
     pub fn builtin_presets() -> Vec<Layout> {
         vec![
             Layout {
                 id: "preset-100".to_string(),
                 name: "100%".to_string(),
                 builtin_key: Some("preset-100".to_string()),
+                name_is_custom: false,
                 zones: vec![ZoneRect::new(0, 0, BPS_MAX, BPS_MAX)],
             },
             Layout {
                 id: "preset-50-50".to_string(),
                 name: "50 / 50".to_string(),
                 builtin_key: Some("preset-50-50".to_string()),
+                name_is_custom: false,
                 zones: vec![
                     ZoneRect::new(0, 0, 5_000, BPS_MAX),
                     ZoneRect::new(5_000, 0, BPS_MAX, BPS_MAX),
@@ -153,6 +176,7 @@ impl Layout {
                 id: "preset-thirds".to_string(),
                 name: "等宽三栏".to_string(),
                 builtin_key: Some("preset-thirds".to_string()),
+                name_is_custom: false,
                 zones: vec![
                     ZoneRect::new(0, 0, 3_333, BPS_MAX),
                     ZoneRect::new(3_333, 0, 6_667, BPS_MAX),
@@ -163,6 +187,7 @@ impl Layout {
                 id: "preset-25-50-25".to_string(),
                 name: "25 / 50 / 25".to_string(),
                 builtin_key: Some("preset-25-50-25".to_string()),
+                name_is_custom: false,
                 zones: vec![
                     ZoneRect::new(0, 0, 2_500, BPS_MAX),
                     ZoneRect::new(2_500, 0, 7_500, BPS_MAX),

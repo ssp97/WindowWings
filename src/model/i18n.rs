@@ -1,168 +1,255 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use fluent_bundle::{concurrent::FluentBundle, FluentArgs, FluentResource, FluentValue};
+use serde::{Deserialize, Serialize};
+use unic_langid::LanguageIdentifier;
+
+const EN_US_RESOURCE: &str = include_str!("../../locales/en-US/windowwings.ftl");
+const ZH_CN_RESOURCE: &str = include_str!("../../locales/zh-CN/windowwings.ftl");
+
+static EN_US: LazyLock<FluentBundle<FluentResource>> =
+    LazyLock::new(|| bundle(Locale::EnUs, EN_US_RESOURCE));
+static ZH_CN: LazyLock<FluentBundle<FluentResource>> =
+    LazyLock::new(|| bundle(Locale::ZhCn, ZH_CN_RESOURCE));
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
+    #[serde(rename = "zh-CN", alias = "ZhCn")]
     ZhCn,
+    #[serde(rename = "en-US", alias = "EnUs")]
     EnUs,
+    #[default]
+    #[serde(rename = "system", other)]
+    System,
 }
 
 impl Language {
-    pub fn label(&self) -> &'static str {
+    pub const ALL: [Self; 3] = [Self::System, Self::ZhCn, Self::EnUs];
+
+    pub fn label(self, strings: Strings) -> Cow<'static, str> {
+        strings.text(match self {
+            Self::System => "follow-system",
+            Self::ZhCn => "language-zh-cn",
+            Self::EnUs => "language-en-us",
+        })
+    }
+
+    pub fn resolve(self, system: Locale) -> Locale {
         match self {
-            Language::ZhCn => "简体中文",
-            Language::EnUs => "English",
+            Self::System => system,
+            Self::ZhCn => Locale::ZhCn,
+            Self::EnUs => Locale::EnUs,
         }
     }
 }
 
-pub struct Strings {
-    pub lang: Language,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Locale {
+    #[default]
+    EnUs,
+    ZhCn,
 }
+
+impl Locale {
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::EnUs => "en-US",
+            Self::ZhCn => "zh-CN",
+        }
+    }
+
+    pub fn from_preferred_tags(tags: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        tags.into_iter()
+            .filter_map(|tag| tag.as_ref().parse::<LanguageIdentifier>().ok())
+            .find_map(|id| match id.language.as_str() {
+                "en" => Some(Self::EnUs),
+                "zh" => match id.script.as_ref().map(|script| script.as_str()) {
+                    Some("Hans") => Some(Self::ZhCn),
+                    Some(_) => None,
+                    None => match id.region.as_ref().map(|region| region.as_str()) {
+                        Some("HK" | "MO" | "TW") => None,
+                        _ => Some(Self::ZhCn),
+                    },
+                },
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Strings(Locale);
 
 impl Strings {
-    pub const fn new(lang: Language) -> Self {
-        Self { lang }
+    pub const fn new(locale: Locale) -> Self {
+        Self(locale)
     }
 
-    pub const fn pick<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
-        match self.lang {
-            Language::ZhCn => zh,
-            Language::EnUs => en,
-        }
+    pub fn text(self, id: &'static str) -> Cow<'static, str> {
+        self.lookup(id, None)
     }
 
-    pub const fn app_name(&self) -> &'static str {
-        crate::APP_NAME
-    }
-
-    pub const fn status_active(&self) -> &'static str {
-        self.pick("限制运行中", "Active")
-    }
-
-    pub const fn status_paused(&self) -> &'static str {
-        self.pick("已暂停", "Paused")
-    }
-
-    pub const fn sharing_badge(&self) -> &'static str {
-        self.pick("共享中", "LIVE")
-    }
-
-    pub const fn monitor_enabled(&self) -> &'static str {
-        self.pick("本屏启用", "Monitor On")
-    }
-
-    pub const fn show_borders(&self) -> &'static str {
-        self.pick("区域边框", "Borders")
-    }
-
-    pub const fn cover_taskbar(&self) -> &'static str {
-        self.pick("覆盖任务栏", "Cover Taskbar")
-    }
-
-    pub const fn layout_section(&self) -> &'static str {
-        self.pick("区域布局", "Zone Layout")
-    }
-
-    pub const fn sharing_section(&self) -> &'static str {
-        self.pick("区域共享（点击画布或下方区域切换）", "Region Sharing (Click preview or zone)")
-    }
-
-    pub const fn stop_all(&self) -> &'static str {
-        self.pick("全部停止", "Stop All")
-    }
-
-    pub const fn edit_layout(&self) -> &'static str {
-        self.pick("布局编辑器", "Layout Editor")
-    }
-
-    pub const fn settings(&self) -> &'static str {
-        self.pick("设置", "Settings")
-    }
-
-    pub const fn exit(&self) -> &'static str {
-        self.pick("退出", "Exit")
-    }
-
-    pub const fn shift_drag_hint(&self) -> &'static str {
-        self.pick("Shift + 拖动吸附窗口", "Shift + Drag to snap")
-    }
-
-    pub const fn primary_tag(&self) -> &'static str {
-        self.pick("主屏", "Primary")
-    }
-
-    // Settings Navigation
-    pub const fn nav_general(&self) -> &'static str {
-        self.pick("常规", "General")
-    }
-
-    pub const fn nav_monitors(&self) -> &'static str {
-        self.pick("显示器", "Monitors")
-    }
-
-    pub const fn nav_hotkeys(&self) -> &'static str {
-        self.pick("快捷键", "Hotkeys")
-    }
-
-    pub const fn nav_sharing(&self) -> &'static str {
-        self.pick("区域共享", "Sharing")
-    }
-
-    pub const fn nav_appearance(&self) -> &'static str {
-        self.pick("外观与语言", "Appearance")
-    }
-
-    pub const fn nav_about(&self) -> &'static str {
-        self.pick("关于与更新", "About")
-    }
-
-    // Editor
-    pub const fn editor_title(&self) -> &'static str {
-        self.pick(
-            "WindowWings · 二维布局编辑器",
-            "WindowWings · 2D Layout Editor",
+    pub fn pixel_size(self, width: i32, height: i32) -> Cow<'static, str> {
+        self.format(
+            "pixel-size",
+            [("width", width.into()), ("height", height.into())],
         )
     }
 
-    pub const fn settings_title(&self) -> &'static str {
-        self.pick("WindowWings · 设置", "WindowWings · Settings")
+    pub fn format<'a, const N: usize>(
+        self,
+        id: &'static str,
+        args: [(&'static str, FluentValue<'a>); N],
+    ) -> Cow<'static, str> {
+        let args = args.into_iter().collect::<FluentArgs<'a>>();
+        self.lookup(id, Some(&args))
     }
 
-    pub const fn new_layout(&self) -> &'static str {
-        self.pick("+ 新建", "+ New")
+    fn lookup(self, id: &'static str, args: Option<&FluentArgs<'_>>) -> Cow<'static, str> {
+        let translation = if self.0 == Locale::ZhCn {
+            format_message(&ZH_CN, id, args)
+        } else {
+            None
+        };
+        translation
+            .or_else(|| format_message(&EN_US, id, args))
+            .unwrap_or(Cow::Borrowed(id))
+    }
+}
+
+fn bundle(locale: Locale, source: &str) -> FluentBundle<FluentResource> {
+    let mut bundle = FluentBundle::new_concurrent(vec![locale.tag().parse().unwrap()]);
+    // The current LTR locales use plain text in native window titles and menus.
+    bundle.set_use_isolating(false);
+    let resource =
+        FluentResource::try_new(source.to_owned()).unwrap_or_else(|(partial, errors)| {
+            eprintln!("Invalid Fluent resource ({}): {errors:?}", locale.tag());
+            partial
+        });
+    if let Err(errors) = bundle.add_resource(resource) {
+        eprintln!("Duplicate Fluent messages ({}): {errors:?}", locale.tag());
+    }
+    bundle
+}
+
+fn format_message<'a>(
+    bundle: &'a FluentBundle<FluentResource>,
+    id: &str,
+    args: Option<&FluentArgs<'_>>,
+) -> Option<Cow<'a, str>> {
+    let pattern = bundle.get_message(id)?.value()?;
+    let mut errors = Vec::new();
+    let text = bundle.format_pattern(pattern, args, &mut errors);
+    errors.is_empty().then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fluent_syntax::{ast::Entry, parser};
+
+    use super::*;
+
+    #[test]
+    fn preferred_languages_choose_the_first_supported_locale() {
+        assert_eq!(
+            Locale::from_preferred_tags(["fr-FR", "zh-SG", "en-GB"]),
+            Locale::ZhCn
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["en-AU", "zh-CN"]),
+            Locale::EnUs
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["zh-Hant-HK", "zh-Hans"]),
+            Locale::ZhCn
+        );
+        assert_eq!(
+            Locale::from_preferred_tags(["zh-TW", "ja-JP"]),
+            Locale::EnUs
+        );
+        assert_eq!(Language::ZhCn.resolve(Locale::EnUs), Locale::ZhCn);
+        assert_eq!(Language::System.resolve(Locale::ZhCn), Locale::ZhCn);
     }
 
-    pub const fn duplicate(&self) -> &'static str {
-        self.pick("复制", "Copy")
+    #[test]
+    fn language_preferences_accept_legacy_values() {
+        for (input, expected) in [
+            ("ZhCn", Language::ZhCn),
+            ("zh-CN", Language::ZhCn),
+            ("EnUs", Language::EnUs),
+            ("en-US", Language::EnUs),
+            ("system", Language::System),
+            ("de-DE", Language::System),
+        ] {
+            let saved = serde_json::to_string(input).unwrap();
+            assert_eq!(serde_json::from_str::<Language>(&saved).unwrap(), expected);
+        }
     }
 
-    pub const fn delete(&self) -> &'static str {
-        self.pick("删除", "Delete")
+    #[test]
+    fn catalogs_cover_the_same_messages_and_resolve_references() {
+        fn keys(source: &str) -> BTreeSet<&str> {
+            parser::parse(source)
+                .expect("valid Fluent catalog")
+                .body
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Message(message) => Some(message.id.name),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let english = keys(EN_US_RESOURCE);
+        assert_eq!(english, keys(ZH_CN_RESOURCE));
+        for bundle in [&*EN_US, &*ZH_CN] {
+            let mut args = FluentArgs::new();
+            for name in [
+                "height", "number", "opacity", "scale", "value", "width", "x", "y",
+            ] {
+                args.set(name, 1);
+            }
+            for name in [
+                "action",
+                "device",
+                "kind",
+                "monitor",
+                "name",
+                "prefix",
+                "resolution",
+                "status",
+                "title",
+                "version",
+            ] {
+                args.set(name, "Sample");
+            }
+            for count in [0, 1, 2] {
+                args.set("count", count);
+                for id in &english {
+                    assert!(format_message(bundle, id, Some(&args)).is_some(), "{id}");
+                }
+            }
+        }
     }
 
-    pub const fn restore_defaults(&self) -> &'static str {
-        self.pick("恢复默认预设", "Restore Defaults")
-    }
-
-    pub const fn split_v(&self) -> &'static str {
-        self.pick("左右拆分", "Split Left/Right")
-    }
-
-    pub const fn split_h(&self) -> &'static str {
-        self.pick("上下拆分", "Split Top/Bottom")
-    }
-
-    pub const fn merge(&self) -> &'static str {
-        self.pick("合并相邻", "Merge")
-    }
-
-    pub const fn live_preview(&self) -> &'static str {
-        self.pick("桌面实时预览", "Live Desktop Preview")
-    }
-
-    pub const fn cancel(&self) -> &'static str {
-        self.pick("取消", "Cancel")
-    }
-
-    pub const fn save_apply(&self) -> &'static str {
-        self.pick("保存并应用", "Save & Apply")
+    #[test]
+    fn count_messages_follow_the_selected_language() {
+        let en = Strings::new(Locale::EnUs);
+        let zh = Strings::new(Locale::ZhCn);
+        assert_eq!(
+            en.format("flyout-active-status", [("count", 1.into())]),
+            "Active · 1 zone"
+        );
+        assert_eq!(
+            en.format("flyout-active-status", [("count", 2.into())]),
+            "Active · 2 zones"
+        );
+        assert_eq!(
+            zh.format("flyout-active-status", [("count", 1.into())]),
+            "限制运行中 · 1 个区域"
+        );
     }
 }

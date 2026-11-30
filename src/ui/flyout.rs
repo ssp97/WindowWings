@@ -1,4 +1,3 @@
-use crate::model::i18n::Strings;
 use crate::model::layout::BPS_MAX;
 use crate::model::state::{AppState, HotkeyAction};
 use crate::ui::d2d::{
@@ -57,7 +56,7 @@ impl FlyoutView {
         height: f32,
     ) {
         self.hits.clear();
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         let pad = 14.0;
         let inner_w = width - pad * 2.0;
 
@@ -73,7 +72,7 @@ impl FlyoutView {
         p.draw_brand_mark(RectF::new(pad, y + 1.0, 32.0, 32.0), state.active);
 
         p.draw_text(
-            s.app_name(),
+            crate::APP_NAME,
             RectF::new(pad + 42.0, y - 1.0, 140.0, 20.0),
             &p.d2d.fonts.heading,
             p.palette.text_primary,
@@ -90,12 +89,18 @@ impl FlyoutView {
             p.palette.text_secondary
         };
         let status_text = if !state.shared_zones.is_empty() {
-            format!("{} ({})", s.sharing_badge(), state.shared_zones.len())
+            s.format(
+                "flyout-sharing-status",
+                [("count", state.shared_zones.len().into())],
+            )
         } else if state.active {
-            let zcount = state.layout_by_id(&state.selected_monitor().layout_id).zones.len();
-            format!("{} · {} {}", s.status_active(), zcount, s.pick("区域", "zones"))
+            let zcount = state
+                .layout_by_id(&state.selected_monitor().layout_id)
+                .zones
+                .len();
+            s.format("flyout-active-status", [("count", zcount.into())])
         } else {
-            s.status_paused().to_string()
+            s.text("status-paused")
         };
         p.fill_circle(pad + 46.0, y + 26.0, 3.5, status_col);
         p.draw_text(
@@ -177,23 +182,24 @@ impl FlyoutView {
             };
             p.fill_circle(cr.x + 11.0, cr.y + 16.0, 3.5, dot_col);
 
+            let name = mon.display_name(s);
             let label = if mon_count == 1 {
-                format!(
-                    "{}{}  {}",
-                    mon.friendly_name,
-                    if mon.is_primary {
-                        format!(" ({})", s.primary_tag())
-                    } else {
-                        String::new()
-                    },
-                    mon.resolution_label()
+                let name = if mon.is_primary {
+                    s.format("display-primary", [("name", name.into())])
+                } else {
+                    name
+                };
+                s.format(
+                    "display-summary",
+                    [
+                        ("name", name.into()),
+                        ("resolution", mon.resolution_label(s).into()),
+                    ],
                 )
+            } else if mon.is_primary {
+                s.format("display-primary-short", [("name", name.into())])
             } else {
-                format!(
-                    "{}{}",
-                    mon.friendly_name,
-                    if mon.is_primary { " ★" } else { "" }
-                )
+                name
             };
             p.draw_text(
                 &label,
@@ -233,7 +239,7 @@ impl FlyoutView {
 
         // Card header row
         p.draw_text(
-            &format!("{} · {}", s.layout_section(), layout.name),
+            &s.format("flyout-layout", [("name", layout.display_name(s).into())]),
             RectF::new(preview_card.x + 12.0, preview_card.y + 8.0, 220.0, 20.0),
             &p.d2d.fonts.body_bold,
             p.palette.text_primary,
@@ -241,8 +247,13 @@ impl FlyoutView {
             para_align_center(),
         );
         p.draw_text(
-            &format!("{}×{} px", bounds.width(), bounds.height()),
-            RectF::new(preview_card.right() - 120.0, preview_card.y + 8.0, 108.0, 20.0),
+            &s.pixel_size(bounds.width(), bounds.height()),
+            RectF::new(
+                preview_card.right() - 120.0,
+                preview_card.y + 8.0,
+                108.0,
+                20.0,
+            ),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
             text_align_right(),
@@ -313,9 +324,12 @@ impl FlyoutView {
             );
             if zr.w > 34.0 && zr.h > 40.0 {
                 let dim = if pct_h == 100 {
-                    format!("{}%", pct_w)
+                    s.format("percentage", [("value", pct_w.into())])
                 } else {
-                    format!("{}×{}%", pct_w, pct_h)
+                    s.format(
+                        "relative-size-compact",
+                        [("width", pct_w.into()), ("height", pct_h.into())],
+                    )
                 };
                 p.draw_text(
                     &dim,
@@ -331,7 +345,7 @@ impl FlyoutView {
                 let live = RectF::new(zr.x + 4.0, zr.y + 4.0, 34.0, 14.0);
                 p.fill_round_rect(live, 7.0, p.palette.status_danger);
                 p.draw_text(
-                    "LIVE",
+                    &s.text("sharing-badge"),
                     live,
                     &p.d2d.fonts.micro,
                     p.palette.text_on_accent,
@@ -370,7 +384,7 @@ impl FlyoutView {
             );
             let active = monitor.layout_id == lay.id;
             let act = FlyoutAction::SelectLayout(lay.id.clone());
-            p.draw_pill(pr, &lay.name, active, is_hovered(&act));
+            p.draw_pill(pr, &lay.display_name(s), active, is_hovered(&act));
             self.hits.push(HitRegion {
                 rect: pr,
                 action: act,
@@ -389,17 +403,17 @@ impl FlyoutView {
 
         let toggles = [
             (
-                s.monitor_enabled(),
+                &s.text("monitor-enabled"),
                 monitor.enabled,
                 FlyoutAction::ToggleMonitorEnabled,
             ),
             (
-                s.show_borders(),
+                &s.text("show-borders"),
                 state.show_borders,
                 FlyoutAction::ToggleBorders,
             ),
             (
-                s.cover_taskbar(),
+                &s.text("cover-taskbar"),
                 monitor.cover_taskbar,
                 FlyoutAction::ToggleCoverTaskbar,
             ),
@@ -435,11 +449,7 @@ impl FlyoutView {
                 },
             );
             p.draw_text(
-                if checked {
-                    s.pick("开启", "ON")
-                } else {
-                    s.pick("关闭", "OFF")
-                },
+                &s.text(if checked { "toggle-on" } else { "toggle-off" }),
                 RectF::new(tr.x + 20.0, tr.y + 6.0, tr.w - 28.0, 18.0),
                 &p.d2d.fonts.micro,
                 if checked {
@@ -475,14 +485,11 @@ impl FlyoutView {
         p.draw_card(share_card);
 
         p.draw_text(
-            if state.sharing_error {
-                s.pick(
-                    "区域共享失败 · 查看诊断日志",
-                    "Sharing failed · See diagnostics",
-                )
+            &s.text(if state.sharing_error {
+                "flyout-sharing-failed"
             } else {
-                s.sharing_section()
-            },
+                "sharing-section"
+            }),
             RectF::new(share_card.x + 12.0, share_card.y + 7.0, 260.0, 18.0),
             &p.d2d.fonts.caption,
             if state.sharing_error {
@@ -498,7 +505,7 @@ impl FlyoutView {
             let stop_rect = RectF::new(share_card.right() - 78.0, share_card.y + 5.0, 68.0, 22.0);
             p.draw_button(
                 stop_rect,
-                s.stop_all(),
+                &s.text("stop-all"),
                 false,
                 true,
                 is_hovered(&FlyoutAction::StopAllSharing),
@@ -549,9 +556,9 @@ impl FlyoutView {
             p.stroke_round_rect(zr, 7.0, border, 1.0);
 
             let label = if shared {
-                format!("● {} {}", s.sharing_badge(), zi + 1)
+                s.format("flyout-shared-zone", [("number", (zi + 1).into())])
             } else {
-                format!("{} {}", s.pick("区域", "Zone"), zi + 1)
+                s.format("zone-number", [("number", (zi + 1).into())])
             };
             let shortcut = (!shared)
                 .then(|| state.hotkey_label(HotkeyAction::SHARE[zi]))
@@ -605,7 +612,7 @@ impl FlyoutView {
 
         p.draw_button(
             edit_btn,
-            s.edit_layout(),
+            &s.text("edit-layout"),
             true,
             false,
             is_hovered(&FlyoutAction::OpenEditor),
@@ -619,7 +626,7 @@ impl FlyoutView {
 
         p.draw_button(
             set_btn,
-            s.settings(),
+            &s.text("settings"),
             false,
             false,
             is_hovered(&FlyoutAction::OpenSettings),
@@ -633,7 +640,7 @@ impl FlyoutView {
 
         p.draw_button(
             exit_btn,
-            s.exit(),
+            &s.text("exit"),
             false,
             true,
             is_hovered(&FlyoutAction::ExitApp),
@@ -650,7 +657,7 @@ impl FlyoutView {
         let hint_w = exit_btn.x - hint_x - 6.0;
         if hint_w > 60.0 {
             p.draw_text(
-                s.shift_drag_hint(),
+                &s.text("shift-drag-hint"),
                 RectF::new(hint_x, footer_y, hint_w, 32.0),
                 &p.d2d.fonts.micro,
                 p.palette.text_secondary,

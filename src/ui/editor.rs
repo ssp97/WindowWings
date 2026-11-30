@@ -126,29 +126,30 @@ impl EditorView {
         true
     }
 
-    pub fn handle_char(&mut self, ch: char) -> bool {
+    pub fn handle_char(&mut self, ch: char, strings: Strings) -> bool {
         if !self.editing_name {
             return false;
-        }
-        if ch == '\x08' {
-            // Backspace
-            self.current_layout_mut().name.pop();
-            self.dirty = true;
-            return true;
         }
         if ch == '\r' || ch == '\n' || ch == '\x1b' {
             self.editing_name = false;
             return true;
         }
-        if !ch.is_control() {
-            let name = &mut self.current_layout_mut().name;
-            if name.chars().count() < 28 {
-                name.push(ch);
-                self.dirty = true;
-            }
+        if ch.is_control() && ch != '\x08' {
+            return false;
+        }
+        let layout = self.current_layout_mut();
+        let mut name = layout.display_name(strings).into_owned();
+        if ch == '\x08' {
+            name.pop();
+        } else if name.chars().count() < 28 {
+            name.push(ch);
+        } else {
             return true;
         }
-        false
+        layout.name = name;
+        layout.name_is_custom = true;
+        self.dirty = true;
+        true
     }
 
     pub fn apply_action(&mut self, action: EditorAction, state: &AppState) -> EditorCommand {
@@ -164,12 +165,19 @@ impl EditorView {
             }
             EditorAction::NewLayout => {
                 let id = format!("custom-{}", self.next_temp_id);
-                let name = format!("自定义布局 {}", self.next_temp_id);
+                let name = state
+                    .strings()
+                    .format(
+                        "editor-new-layout-name",
+                        [("number", self.next_temp_id.into())],
+                    )
+                    .into_owned();
                 self.next_temp_id += 1;
                 self.draft_layouts.push(Layout {
                     id,
                     name,
                     builtin_key: None,
+                    name_is_custom: true,
                     zones: vec![
                         ZoneRect::new(0, 0, 5_000, BPS_MAX),
                         ZoneRect::new(5_000, 0, BPS_MAX, BPS_MAX),
@@ -182,7 +190,14 @@ impl EditorView {
             EditorAction::DuplicateLayout => {
                 let mut cloned = self.current_layout().clone();
                 cloned.id = format!("custom-{}", self.next_temp_id);
-                cloned.name = format!("{} 副本", cloned.name);
+                let strings = state.strings();
+                cloned.name = strings
+                    .format(
+                        "editor-copy-layout-name",
+                        [("name", cloned.display_name(strings).into())],
+                    )
+                    .into_owned();
+                cloned.name_is_custom = true;
                 cloned.builtin_key = None;
                 self.next_temp_id += 1;
                 self.draft_layouts.push(cloned);
@@ -296,7 +311,7 @@ impl EditorView {
 
     pub fn render(&mut self, p: &Painter, state: &AppState, width: f32, height: f32) {
         self.hits.clear();
-        let s = Strings::new(state.appearance.language);
+        let s = state.strings();
         let is_hovered = |act: &EditorAction| self.hovered.as_ref() == Some(act);
 
         p.fill_rect(RectF::new(0.0, 0.0, width, height), p.palette.bg_canvas);
@@ -321,7 +336,7 @@ impl EditorView {
         );
 
         p.draw_text(
-            s.pick("布局库", "Layouts"),
+            &s.text("editor-layouts"),
             RectF::new(14.0, 14.0, 120.0, 22.0),
             &p.d2d.fonts.heading,
             p.palette.text_primary,
@@ -332,7 +347,7 @@ impl EditorView {
         let new_btn = RectF::new(left_w - 78.0, 12.0, 64.0, 26.0);
         p.draw_button(
             new_btn,
-            s.new_layout(),
+            &s.text("new-layout"),
             true,
             false,
             is_hovered(&EditorAction::NewLayout),
@@ -372,7 +387,7 @@ impl EditorView {
             p.draw_layout_thumbnail(thumb, lay, selected);
 
             p.draw_text(
-                &lay.name,
+                &lay.display_name(s),
                 RectF::new(thumb.right() + 10.0, item_r.y + 7.0, item_r.w - 72.0, 19.0),
                 if selected {
                     &p.d2d.fonts.body_bold
@@ -387,15 +402,17 @@ impl EditorView {
                 text_align_left(),
                 para_align_center(),
             );
-            let sub = format!(
-                "{} {} · {}",
-                lay.zones.len(),
-                s.pick("区域", "zones"),
-                if lay.builtin_key.is_some() {
-                    s.pick("预设", "Preset")
-                } else {
-                    s.pick("自定义", "Custom")
-                }
+            let kind = if lay.builtin_key.is_some() {
+                "editor-preset"
+            } else {
+                "editor-custom"
+            };
+            let sub = s.format(
+                "editor-layout-summary",
+                [
+                    ("count", lay.zones.len().into()),
+                    ("kind", s.text(kind).into()),
+                ],
             );
             p.draw_text(
                 &sub,
@@ -420,7 +437,7 @@ impl EditorView {
         let can_delete = self.draft_layouts.len() > 1;
         p.draw_button(
             dup_btn,
-            s.duplicate(),
+            &s.text("duplicate"),
             false,
             false,
             is_hovered(&EditorAction::DuplicateLayout),
@@ -434,7 +451,7 @@ impl EditorView {
 
         p.draw_button(
             del_btn,
-            s.delete(),
+            &s.text("delete"),
             false,
             true,
             is_hovered(&EditorAction::DeleteLayout),
@@ -451,7 +468,7 @@ impl EditorView {
         let restore_btn = RectF::new(12.0, main_h - 40.0, left_w - 24.0, 28.0);
         p.draw_button(
             restore_btn,
-            s.restore_defaults(),
+            &s.text("restore-defaults"),
             false,
             false,
             is_hovered(&EditorAction::RestoreDefaults),
@@ -481,7 +498,7 @@ impl EditorView {
         let split_v_r = RectF::new(tx, tb_y, 82.0, 30.0);
         p.draw_button(
             split_v_r,
-            s.split_v(),
+            &s.text("split-v"),
             false,
             false,
             is_hovered(&EditorAction::SplitVertical),
@@ -497,7 +514,7 @@ impl EditorView {
         let split_h_r = RectF::new(tx, tb_y, 82.0, 30.0);
         p.draw_button(
             split_h_r,
-            s.split_h(),
+            &s.text("split-h"),
             false,
             false,
             is_hovered(&EditorAction::SplitHorizontal),
@@ -513,7 +530,7 @@ impl EditorView {
         let merge_r = RectF::new(tx, tb_y, 76.0, 30.0);
         p.draw_button(
             merge_r,
-            s.merge(),
+            &s.text("merge"),
             false,
             false,
             is_hovered(&EditorAction::MergeSelected),
@@ -531,7 +548,7 @@ impl EditorView {
         let live_r = RectF::new(center_x + center_w - 134.0, tb_y, 118.0, 30.0);
         p.draw_pill(
             live_r,
-            s.live_preview(),
+            &s.text("live-preview"),
             self.live_preview,
             is_hovered(&EditorAction::ToggleLivePreview),
         );
@@ -621,7 +638,13 @@ impl EditorView {
             );
             if zr.w > 56.0 && zr.h > 64.0 {
                 p.draw_text(
-                    &format!("{:.0}% × {:.0}%", zone.width_pct(), zone.height_pct()),
+                    &s.format(
+                        "relative-size",
+                        [
+                            ("width", format!("{:.0}", zone.width_pct()).into()),
+                            ("height", format!("{:.0}", zone.height_pct()).into()),
+                        ],
+                    ),
                     RectF::new(zr.x, mid_y + 2.0, zr.w, 16.0),
                     &p.d2d.fonts.caption,
                     p.palette.text_primary,
@@ -629,7 +652,7 @@ impl EditorView {
                     para_align_center(),
                 );
                 p.draw_text(
-                    &format!("{}×{} px", px.width(), px.height()),
+                    &s.pixel_size(px.width(), px.height()),
                     RectF::new(zr.x, mid_y + 18.0, zr.w, 16.0),
                     &p.d2d.fonts.micro,
                     p.palette.text_secondary,
@@ -696,10 +719,7 @@ impl EditorView {
 
         // Helper hint below canvas
         p.draw_text(
-            s.pick(
-                "提示：点击区域选中，拖动区域之间的共享分割线可无像素缝调整比例",
-                "Tip: Click a zone to select; drag shared dividers to resize seamlessly",
-            ),
+            &s.text("editor-canvas-hint"),
             RectF::new(center_x + 16.0, main_h - 32.0, center_w - 32.0, 20.0),
             &p.d2d.fonts.caption,
             p.palette.text_secondary,
@@ -719,7 +739,7 @@ impl EditorView {
         let iw = right_w - 28.0;
 
         // Layout name field
-        p.draw_section_label(s.pick("布局名称", "Layout Name"), ix, iy, iw);
+        p.draw_section_label(&s.text("editor-layout-name"), ix, iy, iw);
         iy += 20.0;
         let name_box = RectF::new(ix, iy, iw, 32.0);
         p.fill_round_rect(name_box, 7.0, p.palette.bg_canvas);
@@ -733,11 +753,10 @@ impl EditorView {
             },
             if self.editing_name { 1.6 } else { 1.0 },
         );
-        let shown_name = if self.editing_name {
-            format!("{}|", cur_layout.name)
-        } else {
-            cur_layout.name.clone()
-        };
+        let mut shown_name = cur_layout.display_name(s);
+        if self.editing_name {
+            shown_name.to_mut().push('|');
+        }
         p.draw_text(
             &shown_name,
             RectF::new(name_box.x + 10.0, name_box.y, name_box.w - 20.0, name_box.h),
@@ -754,10 +773,16 @@ impl EditorView {
         iy += 46.0;
 
         // Reference monitor selector
-        p.draw_section_label(s.pick("参考显示器", "Reference Monitor"), ix, iy, iw);
+        p.draw_section_label(&s.text("editor-reference-monitor"), ix, iy, iw);
         iy += 20.0;
         let mon_btn = RectF::new(ix, iy, iw, 34.0);
-        let mon_label = format!("{} · {}", ref_mon.friendly_name, ref_mon.resolution_label());
+        let mon_label = s.format(
+            "display-summary",
+            [
+                ("name", ref_mon.display_name(s).into()),
+                ("resolution", ref_mon.resolution_label(s).into()),
+            ],
+        );
         p.draw_button(
             mon_btn,
             &mon_label,
@@ -774,14 +799,23 @@ impl EditorView {
         iy += 48.0;
 
         // Quick Grid Templates
-        p.draw_section_label(s.pick("快速网格模板", "Quick Grid Templates"), ix, iy, iw);
+        p.draw_section_label(&s.text("editor-templates"), ix, iy, iw);
         iy += 20.0;
         let tpl_w = (iw - 6.0) / 2.0;
         let tpls = [
-            (s.pick("等宽 2 列", "2 Columns"), EditorAction::Template2Col),
-            (s.pick("等宽 3 列", "3 Columns"), EditorAction::Template3Col),
-            (s.pick("2 × 2 网格", "2 × 2 Grid"), EditorAction::Template2x2),
-            (s.pick("左主右双", "Left + Stack"), EditorAction::TemplateLeftPrimary),
+            (
+                &s.text("editor-template-two-columns"),
+                EditorAction::Template2Col,
+            ),
+            (
+                &s.text("editor-template-three-columns"),
+                EditorAction::Template3Col,
+            ),
+            (&s.text("editor-template-grid"), EditorAction::Template2x2),
+            (
+                &s.text("editor-template-stack"),
+                EditorAction::TemplateLeftPrimary,
+            ),
         ];
         for (ti, (label, act)) in tpls.into_iter().enumerate() {
             let r = ti / 2;
@@ -804,7 +838,10 @@ impl EditorView {
             p.stroke_round_rect(zcard, 9.0, p.palette.border_subtle, 1.0);
 
             p.draw_text(
-                &format!("{} {}", s.pick("选中区域 #", "Selected Zone #"), selected_z + 1),
+                &s.format(
+                    "editor-selected-zone",
+                    [("number", (selected_z + 1).into())],
+                ),
                 RectF::new(zcard.x + 12.0, zcard.y + 10.0, zcard.w - 24.0, 20.0),
                 &p.d2d.fonts.body_bold,
                 p.palette.accent,
@@ -814,20 +851,35 @@ impl EditorView {
 
             let rows_info = [
                 (
-                    s.pick("位置 (X, Y)", "Pos (X, Y)"),
-                    format!("{:.0}%, {:.0}%", z.left as f32 / 100.0, z.top as f32 / 100.0),
+                    &s.text("editor-zone-position"),
+                    s.format(
+                        "relative-position",
+                        [
+                            ("x", format!("{:.0}", z.left as f32 / 100.0).into()),
+                            ("y", format!("{:.0}", z.top as f32 / 100.0).into()),
+                        ],
+                    ),
                 ),
                 (
-                    s.pick("比例 (宽 × 高)", "Ratio (W × H)"),
-                    format!("{:.1}% × {:.1}%", z.width_pct(), z.height_pct()),
+                    &s.text("editor-zone-ratio"),
+                    s.format(
+                        "relative-size",
+                        [
+                            ("width", format!("{:.1}", z.width_pct()).into()),
+                            ("height", format!("{:.1}", z.height_pct()).into()),
+                        ],
+                    ),
                 ),
                 (
-                    s.pick("像素尺寸", "Pixel Size"),
-                    format!("{} × {} px", px.width(), px.height()),
+                    &s.text("editor-zone-size"),
+                    s.pixel_size(px.width(), px.height()),
                 ),
                 (
-                    s.pick("像素坐标", "Pixel Rect"),
-                    format!("({}, {})", px.left, px.top),
+                    &s.text("editor-zone-rect"),
+                    s.format(
+                        "pixel-position",
+                        [("x", px.left.into()), ("y", px.top.into())],
+                    ),
                 ),
             ];
             let mut ry = zcard.y + 38.0;
@@ -864,7 +916,7 @@ impl EditorView {
                 false,
             );
             p.draw_text(
-                s.pick("宽度", "Width"),
+                &s.text("editor-zone-width"),
                 RectF::new(nudge_w_m.right(), ry, nudge_w_p.x - nudge_w_m.right(), 26.0),
                 &p.d2d.fonts.caption,
                 p.palette.text_secondary,
@@ -902,7 +954,7 @@ impl EditorView {
                 false,
             );
             p.draw_text(
-                s.pick("高度", "Height"),
+                &s.text("editor-zone-height"),
                 RectF::new(nudge_h_m.right(), ry, nudge_h_p.x - nudge_h_m.right(), 26.0),
                 &p.d2d.fonts.caption,
                 p.palette.text_secondary,
@@ -937,9 +989,9 @@ impl EditorView {
         p.draw_line(0.0, bar_y, width, bar_y, p.palette.border_subtle, 1.0);
 
         let status_msg = if self.dirty {
-            s.pick("● 有未保存的布局更改", "● Unsaved layout changes")
+            &s.text("editor-unsaved")
         } else {
-            s.pick("所有更改已同步", "All changes saved")
+            &s.text("editor-saved")
         };
         p.draw_text(
             status_msg,
@@ -959,7 +1011,7 @@ impl EditorView {
 
         p.draw_button(
             cancel_btn,
-            s.cancel(),
+            &s.text("cancel"),
             false,
             false,
             is_hovered(&EditorAction::Cancel),
@@ -973,7 +1025,7 @@ impl EditorView {
 
         p.draw_button(
             save_btn,
-            s.save_apply(),
+            &s.text("save-apply"),
             true,
             false,
             is_hovered(&EditorAction::SaveAndApply),

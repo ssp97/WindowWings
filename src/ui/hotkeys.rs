@@ -12,8 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-use crate::model::i18n::Strings;
-use crate::model::state::{AppState, HotkeyAction, KeyCombo};
+use crate::model::i18n::{Locale, Strings};
+use crate::model::state::{AppState, HotkeyAction, HotkeyConflict, KeyCombo};
 
 use super::preferences::log_error;
 
@@ -77,6 +77,8 @@ pub fn recorded_combo(vk: u32, modifiers: u32) -> KeyCombo {
     }
 }
 
+const LOG_STRINGS: Strings = Strings::new(Locale::EnUs);
+
 struct Registration {
     id: i32,
     action: HotkeyAction,
@@ -101,16 +103,8 @@ impl Hotkeys {
         for entry in &mut state.hotkeys {
             if let Some(combo) = entry.combo {
                 if let Err(err) = keys.register(entry.action, combo) {
-                    let strings = Strings::new(state.appearance.language);
-                    entry.conflict_msg = Some(
-                        strings
-                            .pick(
-                                "Windows 无法注册此快捷键",
-                                "Windows could not register this shortcut",
-                            )
-                            .into(),
-                    );
-                    log_error(&format!("Registering {}", combo.display()), &err);
+                    entry.conflict = Some(HotkeyConflict::RegistrationFailed);
+                    log_error(&format!("Registering {}", combo.display(LOG_STRINGS)), &err);
                 }
             }
         }
@@ -185,16 +179,8 @@ impl Hotkeys {
         }
         if let Err(err) = self.register(action, combo) {
             state.hotkeys[idx].combo = old_combo;
-            let strings = Strings::new(state.appearance.language);
-            state.hotkeys[idx].conflict_msg = Some(
-                strings
-                    .pick(
-                        "快捷键被占用或由系统保留",
-                        "Shortcut is in use or reserved by Windows",
-                    )
-                    .into(),
-            );
-            log_error(&format!("Registering {}", combo.display()), &err);
+            state.hotkeys[idx].conflict = Some(HotkeyConflict::Unavailable);
+            log_error(&format!("Registering {}", combo.display(LOG_STRINGS)), &err);
             return;
         }
         if let Some(index) = old_registration {
@@ -228,27 +214,17 @@ impl Hotkeys {
                 continue;
             }
             if let Err(err) = self.register(entry.action, combo) {
-                log_error(&format!("Restoring {}", combo.display()), &err);
+                log_error(&format!("Restoring {}", combo.display(LOG_STRINGS)), &err);
                 for index in added.into_iter().rev() {
                     self.unregister_at(index);
                 }
                 for previous in removed {
                     if let Err(err) = self.register(previous.action, previous.combo) {
                         log_error("Restoring the previous shortcut", &err);
-                        mark_conflict(
-                            state,
-                            previous.action,
-                            "原快捷键现已被占用",
-                            "Previous shortcut is now in use",
-                        );
+                        mark_conflict(state, previous.action, HotkeyConflict::PreviousUnavailable);
                     }
                 }
-                mark_conflict(
-                    state,
-                    entry.action,
-                    "默认快捷键被占用或由系统保留",
-                    "Default shortcut is in use or reserved by Windows",
-                );
+                mark_conflict(state, entry.action, HotkeyConflict::DefaultUnavailable);
                 return;
             }
             added.push(self.registrations.len() - 1);
@@ -274,8 +250,8 @@ impl Drop for Hotkeys {
     }
 }
 
-fn mark_conflict(state: &mut AppState, action: HotkeyAction, cn: &str, en: &str) {
+fn mark_conflict(state: &mut AppState, action: HotkeyAction, conflict: HotkeyConflict) {
     if let Some(entry) = state.hotkeys.iter_mut().find(|e| e.action == action) {
-        entry.conflict_msg = Some(Strings::new(state.appearance.language).pick(cn, en).into());
+        entry.conflict = Some(conflict);
     }
 }
