@@ -512,8 +512,9 @@ impl SettingsView {
         );
         p.draw_text(
             &format!(
-                "{} · 坐标 ({}, {})",
+                "{} · {} ({}, {})",
                 mon.resolution_label(),
+                s.pick("坐标", "Position"),
                 mon.full_rect.left,
                 mon.full_rect.top
             ),

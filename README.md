@@ -1,28 +1,119 @@
+<div align="center">
+
 # WindowWings
 
-WindowWings 是一个用 Rust 开发的 Windows 桌面工具。它把显示器划分成多个区域，让窗口最大化或进入兼容的无边框全屏时留在所属区域。可以用 Shift 拖动或快捷键摆放窗口，也可以将区域输出为独立的镜像窗口。
+**Native Windows utility for virtual display zones, fast window snapping, and GPU-accelerated region sharing.**
 
-首次启动时，每个显示器使用 `100%` 布局。打开系统托盘中的 WindowWings，选择 `50/50` 或其他分区布局。双击常规窗口的标题栏会在分区内最大化，再次双击还原原来的位置和尺寸。默认用 `Ctrl+Alt+W/A/S/D` 移动前台窗口，或按住 Shift 拖动窗口标题栏。点击布局预览中的区域可以启动或停止共享。配置和诊断日志保存在 `%APPDATA%\WindowWings`。
+[![Windows CI](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml/badge.svg)](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D4)
+![Rust](https://img.shields.io/badge/rust-1.84%2B-orange)
 
-从 SplitSpace 升级时，WindowWings 会在首次启动时导入旧设置。若已启用随 Windows 登录启动，把新版放在旧版同一目录可自动替换旧启动项。
+**English** · [简体中文](README.zh-CN.md)
 
-完整的 Windows 版本、浏览器全屏和会议软件兼容性验收项见[开发路线图](docs/roadmap.md)。
+</div>
 
-如需分区管理任务管理器或其他以管理员身份运行的应用，请右键单击 WindowWings 托盘图标，选择「以管理员身份重启」，并确认 Windows 提示。
+---
 
-也可以在「设置 → 常规」开启「启动时以管理员身份运行」。后续启动时会请求 Windows 权限，取消提示后仍可用普通权限运行。
+**WindowWings** is a lightweight, native Windows desktop tool written in Rust (Win32 + Direct2D). It divides your monitors into custom zones so maximized and compatible borderless-fullscreen windows stay contained within their assigned region—without installing any virtual display driver.
 
-## 本地构建
+<p align="center">
+  <img src="docs/images/flyout-en.png" alt="WindowWings Tray Flyout in Light and Dark themes" width="760">
+</p>
 
-使用 Rust 1.84 或更新版本的 Windows MSVC 工具链，并安装 MSVC 链接器和 Windows SDK。
+## Features
+
+- **Zone-Contained Maximize & Fullscreen** — Keep maximized windows (including title-bar double-click) and compatible borderless-fullscreen apps inside their zone, and cleanly restore them to their previous size and position.
+- **2D Visual Layout Editor** — Includes built-in presets (`100%`, `50 / 50`, equal thirds, and `25 / 50 / 25`) plus a visual editor with vertical/horizontal splits, merging, quick templates, draggable shared dividers, and live desktop preview.
+- **Shift+Drag Snapping & Global Hotkeys** — Hold `Shift` while dragging a window title bar to highlight and snap into any zone, or move windows across zones and monitors with customizable hotkeys.
+- **Region Sharing (Mirror Windows)** — Share one or more zones across monitors as standalone GPU-cropped mirror windows (via Windows Graphics Capture or DXGI Desktop Duplication) that work directly with Zoom, Microsoft Teams, Google Meet, and OBS. Local overlays and badges are excluded from capture.
+- **Multi-Monitor & Mixed-DPI Ready** — Configure layouts, enable/disable zoning, and toggle taskbar coverage independently per monitor, with automatic handling for monitor hot-plugging and DPI changes.
+- **Lightweight Native UI** — Ships as a portable single executable with Light/Dark/System themes, 6 accent colors, customizable zone borders, system tray controls, and English / Simplified Chinese UI.
+
+## Screenshots
+
+### 2D Layout Editor
+
+Split, merge, and drag shared dividers with pixel-accurate dimensions and live desktop preview.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-en-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/editor-en-light.png">
+    <img src="docs/images/editor-en-light.png" alt="WindowWings 2D Layout Editor" width="840">
+  </picture>
+</p>
+
+### Multi-Monitor Settings
+
+Inspect physical display topology and configure layouts, zoning, and taskbar coverage independently per monitor.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-monitors-en-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/settings-monitors-en-light.png">
+    <img src="docs/images/settings-monitors-en-light.png" alt="WindowWings Multi-Monitor Settings" width="800">
+  </picture>
+</p>
+
+## Getting Started
+
+### Download
+
+Pre-built portable executables are produced automatically on every push to `main`:
+
+1. Open the [Windows CI workflow](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml) and select the latest passing run on `main`.
+2. Download the `WindowWings-windows-x64` artifact from the **Artifacts** section.
+3. Extract the archive and run `WindowWings.exe`.
+
+### Build from Source
+
+**Requirements:** Windows 10 or 11 (x64), Rust 1.84+ (`x86_64-pc-windows-msvc` toolchain), MSVC linker, and the Windows SDK.
 
 ```powershell
+git clone https://github.com/ssp97/WindowWings.git
+cd WindowWings
 cargo build --release
 .\target\release\WindowWings.exe
 ```
 
-首发目标是 Windows 10 和 11 x64，采用原生 Win32 界面，提供普通用户可运行的便携单 EXE。项目独立实现 VirtualZones 公开描述的桌面工作流，使用 WindowWings 自己的界面和视觉设计。参考资料见 [VirtualZones 官方文档](https://virtualzones.cc/docs/)。
+## Quick Start
 
-## 持续集成
+1. **Choose a layout** — On first launch, every monitor defaults to `100%` so your desktop remains untouched. Click the WindowWings tray icon to pick a layout (such as `50 / 50`) or open the **Layout Editor** to create your own.
+2. **Snap and arrange windows** — Hold `Shift` and drag any window's title bar into a zone, or use `Ctrl + Alt + W/A/S/D` to move the active window between zones and monitors.
+3. **Maximize inside a zone** — Double-click a regular window's title bar to maximize it within its current zone; double-click again to restore its original size and position.
+4. **Share a zone** — Click a zone in the tray flyout preview (or press `Ctrl + Alt + 1`–`3`) to start or stop a mirror window for that region, then select the mirror window in your meeting or streaming app.
 
-向 `main` 推送或提交以 `main` 为目标的 PR 时，GitHub Actions 会在 Windows x64 上按 `Cargo.lock` 运行测试并构建 Release 版。向 `main` 推送触发的构建通过后，可在对应运行的 Artifacts 区下载 `WindowWings-windows-x64`，解压后运行 `WindowWings.exe`。
+## Default Shortcuts
+
+All keyboard shortcuts can be rebound or unbound in **Settings → Hotkeys** (with built-in conflict detection).
+
+| Shortcut | Action |
+| --- | --- |
+| `Shift` + Drag | Highlight target zone and snap window on release |
+| `Ctrl + Alt + W / A / S / D` | Move active window Up / Left / Down / Right (supports cross-monitor) |
+| `Ctrl + Alt + R` | Toggle zone enforcement (Active / Paused) |
+| `Ctrl + Alt + Z` | Toggle desktop zone borders |
+| `Ctrl + Alt + C` | Cycle layout on the active monitor |
+| `Ctrl + Alt + 1 / 2 / 3` | Toggle region sharing for Zone 1 / 2 / 3 on the active monitor |
+
+## Managing Elevated Windows
+
+Because of Windows UIPI restrictions, managing windows that run as Administrator (such as Task Manager) requires WindowWings to run with elevated privileges:
+
+- **One-time elevation:** Right-click the WindowWings system tray icon, choose **Restart as Administrator**, and approve the Windows UAC prompt.
+- **Automatic on startup:** Enable **Run as administrator on startup** under **Settings → General**. If you cancel the UAC prompt on launch, WindowWings will still start normally with standard privileges.
+
+## Configuration & Migration
+
+- **Data location:** Settings (`settings.json`) and diagnostic logs are stored in `%APPDATA%\WindowWings`.
+- **Upgrading from SplitSpace:** WindowWings automatically imports your existing SplitSpace settings on first launch. If launch-on-login was previously enabled, placing `WindowWings.exe` in the same directory automatically updates the Windows startup entry.
+
+## Compatibility & Roadmap
+
+WindowWings operates purely on window geometry without installing a virtual display driver, keeping your Windows display topology intact. DirectX exclusive fullscreen apps are outside the scope of this driverless approach.
+
+For the full feature baseline, browser fullscreen and conferencing app acceptance criteria, and development milestones, see the [Development Roadmap](docs/roadmap.md) *(in Chinese)*.
+
+## Acknowledgments
+
+WindowWings is an independent Rust implementation inspired by the desktop workflow publicly documented by [VirtualZones](https://virtualzones.cc/docs/), built from scratch with its own native Win32/Direct2D interface and visual design.
