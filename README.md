@@ -22,3 +22,7 @@ cargo build --release
 ```
 
 首发目标是 Windows 10 和 11 x64，采用原生 Win32 界面，提供普通用户可运行的便携单 EXE。项目独立实现 VirtualZones 公开描述的桌面工作流，使用 WindowWings 自己的界面和视觉设计。参考资料见 [VirtualZones 官方文档](https://virtualzones.cc/docs/)。
+
+## 持续集成
+
+向 `main` 推送或提交以 `main` 为目标的 PR 时，GitHub Actions 会在 Windows x64 上按 `Cargo.lock` 运行测试并构建 Release 版。向 `main` 推送触发的构建通过后，可在对应运行的 Artifacts 区下载 `WindowWings-windows-x64`，解压后运行 `WindowWings.exe`。
