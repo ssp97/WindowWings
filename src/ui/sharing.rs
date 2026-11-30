@@ -644,7 +644,7 @@ struct Mirror {
 
 impl Mirror {
     fn new(gpu: &Gpu, crop: PixelRect, origin: (i32, i32), title: &str) -> Result<Self> {
-        const CLASS: windows::core::PCWSTR = w!("SplitSpaceRegionMirror");
+        const CLASS: windows::core::PCWSTR = w!("WindowWingsRegionMirror");
         static REGISTER: std::sync::Once = std::sync::Once::new();
         unsafe {
             let instance = GetModuleHandleW(None)?;

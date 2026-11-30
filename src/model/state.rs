@@ -321,7 +321,7 @@ impl AppState {
                 backend: CaptureBackend::Auto,
                 show_local_badge: true,
                 exclude_overlay_from_capture: true,
-                mirror_title_prefix: "SplitSpace".to_string(),
+                mirror_title_prefix: crate::APP_NAME.into(),
             },
             appearance: AppearancePrefs {
                 theme_mode: ThemeMode::System,
@@ -456,7 +456,7 @@ impl AppState {
     }
 
     pub fn rebind_hotkey(&mut self, action: HotkeyAction, combo: KeyCombo) -> Result<(), String> {
-        // Check conflicts with other SplitSpace hotkeys
+        // Check conflicts with other WindowWings hotkeys
         for entry in &self.hotkeys {
             if entry.action != action && entry.combo == Some(combo) {
                 let conflict = format!(

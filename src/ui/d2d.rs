@@ -1,8 +1,8 @@
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -412,6 +412,120 @@ impl<'a> Painter<'a> {
         );
     }
 
+    fn draw_icon_button_frame(&self, rect: RectF, selected: bool, hovered: bool) -> D2D1_COLOR_F {
+        let (bg, border, fg) = if selected {
+            (
+                self.palette.accent_soft,
+                self.palette.accent,
+                self.palette.accent,
+            )
+        } else if hovered {
+            (
+                self.palette.bg_hover,
+                self.palette.border_strong,
+                self.palette.text_primary,
+            )
+        } else {
+            (
+                self.palette.bg_elevated,
+                self.palette.border_subtle,
+                self.palette.text_secondary,
+            )
+        };
+        self.fill_round_rect(rect, 7.0, bg);
+        self.stroke_round_rect(rect, 7.0, border, if selected { 1.3 } else { 1.0 });
+        fg
+    }
+
+    fn draw_icon_shape(&self, points: &[D2D_POINT_2F], brush: &ID2D1SolidColorBrush, filled: bool) {
+        let Some((&first, rest)) = points.split_first() else {
+            return;
+        };
+        unsafe {
+            let Ok(shape) = self.d2d.factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = shape.Open() else { return };
+            sink.BeginFigure(first, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(rest);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_err() {
+                return;
+            }
+            if filled {
+                self.rt.FillGeometry(&shape, brush, None);
+            }
+            self.rt.DrawGeometry(&shape, brush, 1.4, None);
+        }
+    }
+
+    pub fn draw_pin_button(&self, rect: RectF, pinned: bool, hovered: bool) {
+        let fg = self.draw_icon_button_frame(rect, pinned, hovered);
+        let Ok(brush) = self.brush(fg) else { return };
+        let cx = rect.x + rect.w / 2.0;
+        let cy = rect.y + rect.h / 2.0;
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        let (cos, sin) = if pinned {
+            (1.0, 0.0)
+        } else {
+            (diagonal, diagonal)
+        };
+        let point = |x: f32, y: f32| D2D_POINT_2F {
+            x: cx + x * cos - y * sin,
+            y: cy + x * sin + y * cos,
+        };
+
+        self.draw_icon_shape(
+            &[
+                point(-4.5, -7.0),
+                point(4.5, -7.0),
+                point(2.5, -4.5),
+                point(2.5, -1.5),
+                point(5.0, 1.0),
+                point(5.0, 2.0),
+                point(-5.0, 2.0),
+                point(-5.0, 1.0),
+                point(-2.5, -1.5),
+                point(-2.5, -4.5),
+            ],
+            &brush,
+            pinned,
+        );
+        unsafe {
+            self.rt.DrawLine(point(0.0, 2.0), point(0.0, 8.0), &brush, 1.6, None);
+        }
+    }
+
+    pub fn draw_settings_button(&self, rect: RectF, hovered: bool) {
+        const TEETH: usize = 6;
+        // Angular offsets as fractions of one tooth's span, paired with radii in DIPs.
+        const TOOTH: [(f32, f32); 5] = [
+            (-0.5, 5.6),
+            (-0.29, 5.6),
+            (-0.18, 7.3),
+            (0.18, 7.3),
+            (0.29, 5.6),
+        ];
+        let fg = self.draw_icon_button_frame(rect, false, hovered);
+        let Ok(brush) = self.brush(fg) else { return };
+        let cx = rect.x + rect.w / 2.0;
+        let cy = rect.y + rect.h / 2.0;
+        let span = std::f32::consts::TAU / TEETH as f32;
+        let mut outline = [D2D_POINT_2F::default(); TEETH * TOOTH.len()];
+        for (tooth, points) in outline.chunks_exact_mut(TOOTH.len()).enumerate() {
+            for (point, (offset, radius)) in points.iter_mut().zip(TOOTH) {
+                let angle = (tooth as f32 + offset) * span - std::f32::consts::FRAC_PI_2;
+                let (sin, cos) = angle.sin_cos();
+                *point = D2D_POINT_2F {
+                    x: cx + radius * cos,
+                    y: cy + radius * sin,
+                };
+            }
+        }
+        self.draw_icon_shape(&outline, &brush, false);
+        self.stroke_circle(cx, cy, 2.2, fg, 1.4);
+    }
+
     /// Fluent-style toggle switch (width ~40, height ~22).
     pub fn draw_switch(&self, rect: RectF, checked: bool, hovered: bool) {
         let r = rect.h / 2.0;
@@ -445,7 +559,7 @@ impl<'a> Painter<'a> {
         self.fill_circle(cx, cy, knob_r, knob_col);
     }
 
-    /// Draw SplitSpace brand mini-grid icon inside `rect`.
+    /// Draw WindowWings brand mini-grid icon inside `rect`.
     pub fn draw_brand_mark(&self, rect: RectF, active: bool) {
         let col = if active {
             self.palette.accent

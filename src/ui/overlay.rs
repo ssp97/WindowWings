@@ -23,7 +23,7 @@ use crate::ui::d2d::{
 };
 use crate::ui::theme::{rgba, ThemePalette};
 
-const OVERLAY_CLASS: PCWSTR = w!("SplitSpaceOverlayWindow");
+const OVERLAY_CLASS: PCWSTR = w!("WindowWingsOverlayWindow");
 static REGISTER_OVERLAY: Once = Once::new();
 
 pub struct OverlayManager {
@@ -157,7 +157,7 @@ fn create_overlay_window() -> Option<HWND> {
         CreateWindowExW(
             ex_style,
             OVERLAY_CLASS,
-            w!("SplitSpace Overlay"),
+            w!("WindowWings Overlay"),
             WS_POPUP,
             0,
             0,

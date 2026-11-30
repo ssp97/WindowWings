@@ -1,5 +1,5 @@
 [package]
-name = "splitspace"
+name = "windowwings"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
@@ -7,7 +7,7 @@ description = "A native Windows utility for display zones, window snapping, and 
 publish = false
 
 [[bin]]
-name = "SplitSpace"
+name = "WindowWings"
 path = "src/main.rs"
 
 [dependencies]

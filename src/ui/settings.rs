@@ -113,7 +113,7 @@ impl SettingsView {
 
         p.draw_brand_mark(RectF::new(16.0, 16.0, 28.0, 28.0), state.active);
         p.draw_text(
-            "SplitSpace",
+            s.app_name(),
             RectF::new(52.0, 16.0, 136.0, 28.0),
             &p.d2d.fonts.heading,
             p.palette.text_primary,
@@ -344,7 +344,10 @@ impl SettingsView {
             *y,
             w,
             s.pick("启动后自动启用窗口限制", "Enable zone enforcement on startup"),
-            s.pick("SplitSpace 启动完成即开始接管已启用的显示器", "Automatically activate zones when SplitSpace starts"),
+            s.pick(
+                "WindowWings 启动完成即开始接管已启用的显示器",
+                "Automatically activate zones when WindowWings starts",
+            ),
             state.general.enable_on_startup,
             SettingsAction::ToggleEnableOnStartup,
         );
@@ -382,7 +385,7 @@ impl SettingsView {
             para_align_center(),
         );
         p.draw_text(
-            r"%APPDATA%\SplitSpace\settings.json",
+            r"%APPDATA%\WindowWings\settings.json",
             RectF::new(x + 14.0, *y + 34.0, w - 28.0, 20.0),
             &p.d2d.fonts.caption,
             p.palette.accent,
@@ -541,7 +544,10 @@ impl SettingsView {
             x,
             *y,
             w,
-            s.pick("在此显示器上启用 SplitSpace", "Enable SplitSpace on this monitor"),
+            s.pick(
+                "在此显示器上启用 WindowWings",
+                "Enable WindowWings on this monitor",
+            ),
             s.pick("停用后此显示器窗口不受区域限制影响", "Disable zone enforcement on this display"),
             mon.enabled,
             SettingsAction::ToggleMonitorEnabled(idx),
@@ -1129,7 +1135,7 @@ impl SettingsView {
         p.draw_card(hero);
         p.draw_brand_mark(RectF::new(x + 16.0, *y + 18.0, 54.0, 54.0), true);
         p.draw_text(
-            &format!("SplitSpace v{}", env!("CARGO_PKG_VERSION")),
+            &format!("WindowWings v{}", env!("CARGO_PKG_VERSION")),
             RectF::new(x + 84.0, *y + 18.0, w - 100.0, 24.0),
             &p.d2d.fonts.title,
             p.palette.text_primary,

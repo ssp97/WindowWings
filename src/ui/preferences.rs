@@ -1,17 +1,18 @@
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_UNSUPPORTED_TYPE};
 use windows::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 
 use crate::model::layout::{Layout, BPS_MAX, MIN_ZONE_BPS};
@@ -21,6 +22,10 @@ use crate::model::state::{
 };
 
 const VERSION: u32 = 1;
+const SETTINGS_FILE: &str = "settings.json";
+const LEGACY_APP_NAME: &str = "SplitSpace";
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("WindowWings");
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct MonitorConfig {
@@ -178,25 +183,35 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn load(state: &mut AppState) -> Self {
-        let path = settings_dir().map(|dir| dir.join("settings.json"));
+        Self::load_from(state, appdata_dir().as_deref())
+    }
+
+    fn load_from(state: &mut AppState, appdata: Option<&Path>) -> Self {
         let mut store = Self {
-            path,
+            path: None,
             saved: None,
             read_only: false,
             last_save_error: None,
         };
-        if let Some(path) = &store.path {
-            match read_config(path) {
-                Ok(config) => {
-                    config.apply(state);
-                    store.saved = Some(config);
+        if let Some(appdata) = appdata {
+            let path = appdata.join(crate::APP_NAME).join(SETTINGS_FILE);
+            let config = match read_config(&path) {
+                Ok(config) => Some(config),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    let legacy_path = appdata.join(LEGACY_APP_NAME).join(SETTINGS_FILE);
+                    import_legacy_config(&legacy_path, &path)
                 }
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => {
                     log_error("Reading settings", &err);
                     store.read_only = true;
+                    None
                 }
+            };
+            if let Some(config) = config {
+                config.apply(state);
+                store.saved = Some(config);
             }
+            store.path = Some(path);
         }
         state.active = state.general.enable_on_startup;
         normalize_monitor_layouts(state);
@@ -269,6 +284,24 @@ fn read_config(path: &Path) -> io::Result<Config> {
     Ok(config)
 }
 
+fn import_legacy_config(legacy_path: &Path, path: &Path) -> Option<Config> {
+    let mut config = match read_config(legacy_path) {
+        Ok(config) => config,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            log_error("Reading legacy settings", &err);
+            return None;
+        }
+    };
+    if config.sharing.mirror_title_prefix == LEGACY_APP_NAME {
+        config.sharing.mirror_title_prefix = crate::APP_NAME.into();
+    }
+    if let Err(err) = write_config(path, &config) {
+        log_error("Migrating legacy settings", &err);
+    }
+    Some(config)
+}
+
 fn write_config(path: &Path, config: &Config) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -295,15 +328,16 @@ fn write_config(path: &Path, config: &Config) -> io::Result<()> {
     result
 }
 
-fn settings_dir() -> Option<PathBuf> {
+fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .filter(|dir| !dir.is_empty())
-        .map(|dir| PathBuf::from(dir).join("SplitSpace"))
+        .map(PathBuf::from)
 }
 
 pub fn diagnostics_path() -> io::Result<PathBuf> {
-    let dir = settings_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is unavailable"))?;
+    let dir = appdata_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is unavailable"))?
+        .join(crate::APP_NAME);
     fs::create_dir_all(&dir)?;
     let path = dir.join("diagnostics.log");
     OpenOptions::new().create(true).append(true).open(&path)?;
@@ -322,31 +356,72 @@ pub fn log_error(context: &str, err: &dyn std::fmt::Display) {
 }
 
 pub fn set_launch_on_login(enabled: bool) -> io::Result<()> {
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = w!("SplitSpace");
-    let result = if enabled {
+    if enabled {
         let exe = std::env::current_exe()?;
-        let mut command = std::ffi::OsString::from("\"");
-        command.push(exe);
-        command.push("\"");
-        let command = HSTRING::from(command.as_os_str());
+        let command = startup_command(&exe);
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
-                key,
-                name,
+                RUN_KEY,
+                RUN_VALUE,
                 REG_SZ.0,
                 Some(command.as_ptr().cast()),
                 ((command.len() + 1) * 2) as u32,
             )
         }
+        .ok()
+        .map_err(io::Error::other)?;
     } else {
-        let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name) };
-        if result == ERROR_FILE_NOT_FOUND {
-            return Ok(());
+        let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) };
+        if result != ERROR_FILE_NOT_FOUND {
+            result.ok().map_err(io::Error::other)?;
         }
-        result
+    }
+    if let Err(err) = remove_legacy_startup_entry() {
+        log_error("Removing legacy login startup command", &err);
+    }
+    Ok(())
+}
+
+fn startup_command(exe: &Path) -> HSTRING {
+    let mut command = OsString::from("\"");
+    command.push(exe);
+    command.push("\"");
+    HSTRING::from(command.as_os_str())
+}
+
+fn remove_legacy_startup_entry() -> io::Result<()> {
+    // The old value is safe to remove only if it targets our old executable beside the new one.
+    let legacy_value = w!("SplitSpace");
+    let legacy_exe = std::env::current_exe()?.with_file_name("SplitSpace.exe");
+    let expected = startup_command(&legacy_exe);
+    let mut command = vec![0u16; expected.len() + 1];
+    let mut size = (command.len() * 2) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            legacy_value,
+            RRF_RT_REG_SZ,
+            None,
+            Some(command.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
     };
+    if matches!(
+        result,
+        ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE
+    ) {
+        return Ok(());
+    }
+    result.ok().map_err(io::Error::other)?;
+    if &command[..expected.len()] != expected.as_wide() || command[expected.len()] != 0 {
+        return Ok(());
+    }
+    let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, legacy_value) };
+    if result == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
     result.ok().map_err(io::Error::other)
 }
 
@@ -372,6 +447,46 @@ mod tests {
         enabled.apply(&mut state);
         let saved = Config::snapshot(&state, BTreeMap::new());
         assert!(saved.general.run_as_administrator);
+    }
+
+    #[test]
+    fn legacy_settings_are_imported_only_when_new_settings_are_missing() {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "windowwings-settings-{}-{}",
+            std::process::id(),
+            timestamp.as_nanos()
+        ));
+        for (legacy_prefix, expected_prefix) in [
+            (LEGACY_APP_NAME, crate::APP_NAME),
+            ("My stream", "My stream"),
+        ] {
+            let appdata = root.join(legacy_prefix);
+            let legacy_path = appdata.join(LEGACY_APP_NAME).join(SETTINGS_FILE);
+            let new_path = appdata.join(crate::APP_NAME).join(SETTINGS_FILE);
+            let mut state = AppState::new(Vec::new());
+            let mut legacy = Config::snapshot(&state, BTreeMap::new());
+            legacy.sharing.mirror_title_prefix = legacy_prefix.into();
+            legacy.general.start_minimized = true;
+            write_config(&legacy_path, &legacy).unwrap();
+            let original = fs::read(&legacy_path).unwrap();
+
+            SettingsStore::load_from(&mut state, Some(&appdata));
+            assert!(state.general.start_minimized);
+            assert_eq!(state.sharing.mirror_title_prefix, expected_prefix);
+            assert_eq!(fs::read(&legacy_path).unwrap(), original);
+            assert_eq!(
+                read_config(&new_path).unwrap().sharing.mirror_title_prefix,
+                expected_prefix
+            );
+
+            legacy.general.start_minimized = false;
+            write_config(&legacy_path, &legacy).unwrap();
+            let mut state = AppState::new(Vec::new());
+            SettingsStore::load_from(&mut state, Some(&appdata));
+            assert!(state.general.start_minimized);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

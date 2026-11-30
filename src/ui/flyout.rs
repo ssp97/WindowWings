@@ -109,7 +109,7 @@ impl FlyoutView {
 
         // Right-side header controls: Master Switch + Pin + Settings
         let settings_rect = RectF::new(width - pad - 30.0, y + 2.0, 30.0, 30.0);
-        let pin_rect = RectF::new(settings_rect.x - 58.0, y + 2.0, 52.0, 30.0);
+        let pin_rect = RectF::new(settings_rect.x - 36.0, settings_rect.y, 30.0, 30.0);
         let switch_rect = RectF::new(pin_rect.x - 50.0, y + 6.0, 42.0, 22.0);
 
         p.draw_switch(
@@ -123,13 +123,8 @@ impl FlyoutView {
             cursor: CursorKind::Hand,
         });
 
-        p.draw_pill(
+        p.draw_pin_button(
             pin_rect,
-            if state.flyout_pinned {
-                s.pinned()
-            } else {
-                s.pin_window()
-            },
             state.flyout_pinned,
             is_hovered(&FlyoutAction::TogglePin),
         );
@@ -139,14 +134,7 @@ impl FlyoutView {
             cursor: CursorKind::Hand,
         });
 
-        p.draw_button(
-            settings_rect,
-            "⚙",
-            false,
-            false,
-            is_hovered(&FlyoutAction::OpenSettings),
-            false,
-        );
+        p.draw_settings_button(settings_rect, is_hovered(&FlyoutAction::OpenSettings));
         self.hits.push(HitRegion {
             rect: settings_rect,
             action: FlyoutAction::OpenSettings,

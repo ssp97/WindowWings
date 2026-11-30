@@ -67,10 +67,10 @@ use crate::ui::window_manager::{
     WM_WINDOW_EVENT,
 };
 
-const CLASS_TRAY_HOST: PCWSTR = w!("SplitSpaceTrayHost");
-const CLASS_FLYOUT: PCWSTR = w!("SplitSpaceFlyout");
-const CLASS_EDITOR: PCWSTR = w!("SplitSpaceEditor");
-const CLASS_SETTINGS: PCWSTR = w!("SplitSpaceSettings");
+const CLASS_TRAY_HOST: PCWSTR = w!("WindowWingsTrayHost");
+const CLASS_FLYOUT: PCWSTR = w!("WindowWingsFlyout");
+const CLASS_EDITOR: PCWSTR = w!("WindowWingsEditor");
+const CLASS_SETTINGS: PCWSTR = w!("WindowWingsSettings");
 const WM_SHOW_FLYOUT: u32 = WM_APP + 11;
 
 struct Instance {
@@ -96,7 +96,7 @@ impl Instance {
                 .and_then(|hwnd| PostMessageW(hwnd, WM_SHOW_FLYOUT, WPARAM(0), LPARAM(0)))
                 .is_ok()
         };
-        let handle = match unsafe { CreateMutexW(None, true, w!("Local\\SplitSpace.Instance")) } {
+        let handle = match unsafe { CreateMutexW(None, true, w!("Local\\WindowWings.Instance")) } {
             Ok(handle) => handle,
             Err(err) if !restarting && err.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) => {
                 // An elevated instance can own a mutex normal processes cannot open.
@@ -308,7 +308,7 @@ pub fn run() -> windows::core::Result<()> {
         CreateWindowExW(
             Default::default(),
             CLASS_TRAY_HOST,
-            w!("SplitSpace Host"),
+            w!("WindowWings Host"),
             WS_POPUP,
             0,
             0,
@@ -427,7 +427,7 @@ fn create_flyout_window(
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS_FLYOUT,
-            w!("SplitSpace"),
+            w!("WindowWings"),
             WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
@@ -768,7 +768,7 @@ fn restart_elevated() {
             MessageBoxW(
                 owner,
                 &text,
-                w!("SplitSpace"),
+                w!("WindowWings"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
             )
         } != IDYES
@@ -786,7 +786,7 @@ fn restart_elevated() {
                 "Could not restart as administrator.",
             ));
             unsafe {
-                MessageBoxW(owner, &text, w!("SplitSpace"), MB_ICONERROR);
+                MessageBoxW(owner, &text, w!("WindowWings"), MB_ICONERROR);
             }
         }
     }
@@ -1526,7 +1526,7 @@ unsafe extern "system" fn settings_proc(
                         let title = draft.take().unwrap();
                         let trimmed = title.trim();
                         app.state.sharing.mirror_title_prefix = if trimmed.is_empty() {
-                            "SplitSpace".into()
+                            crate::APP_NAME.into()
                         } else {
                             trimmed.into()
                         };

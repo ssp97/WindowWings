@@ -248,7 +248,12 @@ impl TrayController {
                     false,
                 );
             }
-            add_item(menu, CMD_EXIT, s.pick("退出 SplitSpace", "Exit SplitSpace"), false);
+            add_item(
+                menu,
+                CMD_EXIT,
+                s.pick("退出 WindowWings", "Exit WindowWings"),
+                false,
+            );
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -277,7 +282,7 @@ impl Drop for TrayController {
 fn build_tooltip(state: &AppState, elevated: bool) -> String {
     let s = Strings::new(state.appearance.language);
     let title = if elevated {
-        s.pick("SplitSpace（管理员）", "SplitSpace (Administrator)")
+        s.pick("WindowWings（管理员）", "WindowWings (Administrator)")
     } else {
         s.app_name()
     };

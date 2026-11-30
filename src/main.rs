@@ -3,10 +3,12 @@
 mod model;
 mod ui;
 
+const APP_NAME: &str = env!("CARGO_BIN_NAME");
+
 fn main() {
     if let Err(err) = ui::app::run() {
-        eprintln!("SplitSpace failed to start: {err:?}");
-        ui::preferences::log_error("Starting SplitSpace", &err);
+        eprintln!("WindowWings failed to start: {err:?}");
+        ui::preferences::log_error("Starting WindowWings", &err);
         std::process::exit(1);
     }
 }

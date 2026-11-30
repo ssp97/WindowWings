@@ -30,7 +30,7 @@ impl Strings {
     }
 
     pub const fn app_name(&self) -> &'static str {
-        "SplitSpace"
+        crate::APP_NAME
     }
 
     pub const fn status_active(&self) -> &'static str {
@@ -43,14 +43,6 @@ impl Strings {
 
     pub const fn sharing_badge(&self) -> &'static str {
         self.pick("共享中", "LIVE")
-    }
-
-    pub const fn pin_window(&self) -> &'static str {
-        self.pick("固定", "Pin")
-    }
-
-    pub const fn pinned(&self) -> &'static str {
-        self.pick("已固定", "Pinned")
     }
 
     pub const fn monitor_enabled(&self) -> &'static str {
@@ -124,11 +116,14 @@ impl Strings {
 
     // Editor
     pub const fn editor_title(&self) -> &'static str {
-        self.pick("SplitSpace · 二维布局编辑器", "SplitSpace · 2D Layout Editor")
+        self.pick(
+            "WindowWings · 二维布局编辑器",
+            "WindowWings · 2D Layout Editor",
+        )
     }
 
     pub const fn settings_title(&self) -> &'static str {
-        self.pick("SplitSpace · 设置", "SplitSpace · Settings")
+        self.pick("WindowWings · 设置", "WindowWings · Settings")
     }
 
     pub const fn new_layout(&self) -> &'static str {
