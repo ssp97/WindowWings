@@ -59,11 +59,12 @@ Inspect physical display topology and configure layouts, zoning, and taskbar cov
 
 ### Download
 
-Pre-built portable executables are produced automatically on every push to `main`:
+Choose a Windows 10 or 11 (x64) download from [GitHub Releases](https://github.com/ssp97/WindowWings/releases/latest).
 
-1. Open the [Windows CI workflow](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml) and select the latest passing run on `main`.
-2. Download the `WindowWings-windows-x64` artifact from the **Artifacts** section.
-3. Extract the archive and run `WindowWings.exe`.
+- **Installer** (`WindowWings-Setup-x64.exe`, when available). Installs for the current user and adds a Start menu shortcut. Run a newer installer to upgrade, or remove the app from Windows Settings under **Apps**. Uninstalling keeps your WindowWings settings.
+- **Portable** (`WindowWings.exe`). Download and run it directly.
+
+For development builds, open the latest passing `main` run and look for `WindowWings-setup-windows-x64` and `WindowWings-windows-x64` in **Artifacts**. [Windows CI](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml)
 
 ### Build from Source
 
@@ -75,6 +76,15 @@ cd WindowWings
 cargo build --release
 .\target\release\WindowWings.exe
 ```
+
+To build the installer, install Inno Setup 6.3 or newer and run the following from the repository root.
+
+```powershell
+cargo build --locked --release --target x86_64-pc-windows-msvc
+.\installer\build.ps1
+```
+
+The installer is written to `target/installer/WindowWings-Setup-x64.exe`. Pushing a `vX.Y.Z` tag that matches the Cargo package version publishes both executables to GitHub Releases after CI passes.
 
 ## Quick Start
 

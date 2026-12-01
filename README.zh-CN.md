@@ -59,11 +59,12 @@
 
 ### 下载预构建版本
 
-每次推送至 `main` 分支时，GitHub Actions 都会自动测试并构建 Windows x64 Release 版本：
+正式版适用于 Windows 10 或 11（x64），可在 [GitHub Releases](https://github.com/ssp97/WindowWings/releases/latest) 下载。
 
-1. 打开 [Windows CI 工作流](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml)，选择 `main` 分支最新通过的构建记录。
-2. 在页面底部的 **Artifacts** 区域下载 `WindowWings-windows-x64`。
-3. 解压后直接运行 `WindowWings.exe` 即可。
+- **安装版**（发布资产中有 `WindowWings-Setup-x64.exe` 时可用）为当前用户安装，并创建开始菜单入口。升级时运行新版安装包即可，也可以在 Windows 设置的「应用」中卸载。卸载会保留 WindowWings 配置。
+- **便携版**（`WindowWings.exe`）下载后直接运行。
+
+如需开发版，打开 `main` 分支最新通过的构建，在 **Artifacts** 区域下载 `WindowWings-setup-windows-x64` 或 `WindowWings-windows-x64`。 [Windows CI 工作流](https://github.com/ssp97/WindowWings/actions/workflows/ci.yml)
 
 ### 从源码构建
 
@@ -75,6 +76,15 @@ cd WindowWings
 cargo build --release
 .\target\release\WindowWings.exe
 ```
+
+如需构建安装包，请安装 Inno Setup 6.3 或更高版本，在仓库根目录运行以下命令。
+
+```powershell
+cargo build --locked --release --target x86_64-pc-windows-msvc
+.\installer\build.ps1
+```
+
+安装包输出到 `target/installer/WindowWings-Setup-x64.exe`。推送与 Cargo 版本一致的 `vX.Y.Z` 标签后，CI 验证通过即会把安装版和便携版一同发布到 GitHub Releases。
 
 ## 快速上手
 
