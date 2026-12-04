@@ -26,6 +26,7 @@ pub const WM_WINDOW_EVENT: u32 = WM_APP + 10;
 pub const DRAG_TIMER: usize = 1;
 pub const PLACEMENT_TIMER: usize = 3;
 const MAX_ATTEMPTS: u8 = 3;
+const TAURI_WINDOW_CLASS: &str = "Tauri Window";
 
 thread_local! {
     static EVENT_HOST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
@@ -496,6 +497,21 @@ impl Restricted {
         }
     }
 
+    fn after_caption_resize(
+        original: WindowInfo,
+        mode: Mode,
+        monitor: &MonitorInfo,
+        target: PixelRect,
+        restore: PixelRect,
+    ) -> Self {
+        let mut entry = Self::new(original, mode, monitor, target);
+        entry.caption_restore = Some(restore);
+        entry.attempts = 1;
+        entry.last_attempt = Some(Instant::now());
+        entry.needs_retry = true;
+        entry
+    }
+
     fn refresh_original_bounds(&mut self, monitors: &[MonitorInfo]) {
         if let Some(monitor) = monitors
             .iter()
@@ -729,9 +745,10 @@ impl WindowManager {
             return;
         }
         if let Some((info, index, target)) = caption_target(state, hwnd) {
-            // Chromium can replace a native maximized window's size with the
-            // monitor working area during a later Windows frame relayout.
-            let mode = if info.class_name().starts_with("Chrome_WidgetWin_") {
+            // Tauri can derive the client area from the monitor when maximized.
+            // Chromium can also reset the bounds during a later frame relayout.
+            let class = info.class_name();
+            let mode = if class == TAURI_WINDOW_CLASS || class.starts_with("Chrome_WidgetWin_") {
                 Mode::Caption
             } else {
                 Mode::Maximized
@@ -746,11 +763,8 @@ impl WindowManager {
                 if mode == Mode::Maximized {
                     original.outer = info.maximize_outer(monitor.work_rect);
                 }
-                let mut entry = Restricted::new(original, mode, monitor, target);
-                entry.attempts = 1;
-                entry.last_attempt = Some(Instant::now());
-                entry.needs_retry = true;
-                entry.caption_restore = Some(info.outer);
+                let entry =
+                    Restricted::after_caption_resize(original, mode, monitor, target, info.outer);
                 self.restricted.insert(hwnd.0, entry);
                 self.update_placement_timer();
                 state.stats.windows_snapped = state.stats.windows_snapped.saturating_add(1);
@@ -948,6 +962,20 @@ impl WindowManager {
         let fullscreen = info.is_borderless_fullscreen(monitor.full_rect);
 
         if let Some(mut entry) = self.restricted.remove(&hwnd.0) {
+            // A web title bar can toggle native maximize from inside the client
+            // area without going through the caption mouse hook.
+            if entry.mode == Mode::Caption
+                && info.maximized
+                && info.caption
+                && entry.original.thread == info.thread
+                && entry.original.process == info.process
+                && info.class_name() == TAURI_WINDOW_CLASS
+                && entry
+                    .caption_restore
+                    .is_some_and(|rect| info.set_caption_state(rect, false))
+            {
+                return;
+            }
             let reconfigure = std::mem::take(&mut entry.reconfigure_on_show) || reconfigure;
             if entry.matches(info)
                 && (entry.mode != Mode::Fullscreen
@@ -1026,6 +1054,29 @@ impl WindowManager {
             return;
         }
         if let Some(target) = target {
+            // A Tauri drag region can initiate native maximize in the WebView.
+            // Get back to a normal client area before applying the zone bounds.
+            if let Some(restore) = (mode == Mode::Maximized
+                && info.class_name() == TAURI_WINDOW_CLASS)
+                .then(|| normal_placement(info, monitor))
+                .flatten()
+                .filter(|_| info.set_caption_state(info.outer_for(target), false))
+            {
+                let original = WindowInfo {
+                    outer: restore,
+                    ..info
+                };
+                let entry = Restricted::after_caption_resize(
+                    original,
+                    Mode::Caption,
+                    &state.monitors[index],
+                    target,
+                    restore,
+                );
+                self.restricted.insert(hwnd.0, entry);
+                state.stats.windows_snapped = state.stats.windows_snapped.saturating_add(1);
+                return;
+            }
             if covers(info.visible, target) {
                 return;
             }
