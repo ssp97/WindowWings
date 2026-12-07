@@ -28,6 +28,7 @@ pub const DRAG_TIMER: usize = 1;
 pub const PLACEMENT_TIMER: usize = 3;
 const MAX_ATTEMPTS: u8 = 3;
 const TAURI_WINDOW_CLASS: &str = "Tauri Window";
+const PHOTOSHOP_WINDOW_CLASS: &str = "Photoshop";
 
 fn uses_zone_caption_preemption(class_name: &str) -> bool {
     class_name == TAURI_WINDOW_CLASS
@@ -35,7 +36,9 @@ fn uses_zone_caption_preemption(class_name: &str) -> bool {
 }
 
 fn uses_zone_caption_mode(class_name: &str) -> bool {
-    uses_zone_caption_preemption(class_name) || class_name.starts_with("Chrome_WidgetWin_")
+    uses_zone_caption_preemption(class_name)
+        || class_name == PHOTOSHOP_WINDOW_CLASS
+        || class_name.starts_with("Chrome_WidgetWin_")
 }
 
 fn needs_unmaximized_zone_resize(caption: bool, class_name: &str) -> bool {
@@ -812,8 +815,8 @@ impl WindowManager {
             return;
         }
         if let Some((info, index, target)) = caption_target(state, hwnd) {
-            // Tauri, Chromium, and Qt can derive the client area from the
-            // monitor when maximized, or reset bounds during frame relayout.
+            // Tauri, Chromium, Qt, and Photoshop derive layout from the monitor
+            // when maximized, or reset bounds during frame relayout.
             let class = info.class_name();
             let mode = if uses_zone_caption_mode(&class) {
                 Mode::Caption
@@ -1247,6 +1250,7 @@ mod tests {
         assert!(uses_zone_caption_mode("Chrome_WidgetWin_1"));
         assert!(uses_zone_caption_mode("Qt51511QWindowIcon"));
         assert!(uses_zone_caption_mode("Qt652QWindowIcon"));
+        assert!(uses_zone_caption_mode("Photoshop"));
         assert!(!uses_zone_caption_mode("QWidget"));
         assert!(!uses_zone_caption_mode("ApplicationFrameWindow"));
         assert!(needs_unmaximized_zone_resize(
@@ -1264,6 +1268,7 @@ mod tests {
     fn custom_caption_preemption_avoids_window_controls() {
         assert!(uses_zone_caption_preemption("Tauri Window"));
         assert!(uses_zone_caption_preemption("Qt51511QWindowIcon"));
+        assert!(!uses_zone_caption_preemption("Photoshop"));
         assert!(!uses_zone_caption_preemption("Chrome_WidgetWin_1"));
         let visible = PixelRect::new(605, 210, 1605, 871);
         assert!(in_custom_caption_band(
