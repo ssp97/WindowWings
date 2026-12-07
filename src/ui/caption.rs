@@ -9,6 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::app::caption_command;
 use super::preferences::log_error;
 use super::privilege::{current_integrity, process_integrity};
+use super::window_manager::custom_caption_hit;
 
 pub const WM_CAPTION_MAXIMIZE: u32 = WM_APP + 13;
 pub const WM_CAPTION_RESTORE: u32 = WM_APP + 14;
@@ -154,7 +155,7 @@ impl InputState {
                 }
                 // Resolve the hit during the first press so a busy browser can
                 // still recognize the second press without a synchronous query.
-                click.caption = caption_hit(window, click.point, 20);
+                click.caption = caption_target_hit(window, click.point, 20);
             }
             self.first = Some(click);
             return false;
@@ -172,9 +173,10 @@ impl InputState {
         }
         let first_is_caption = first
             .caption
-            .or_else(|| caption_hit(window, first.point, 120));
+            .or_else(|| caption_target_hit(window, first.point, 120));
         if first_is_caption != Some(true)
-            || (first.point != click.point && caption_hit(window, click.point, 35) != Some(true))
+            || (first.point != click.point
+                && caption_target_hit(window, click.point, 35) != Some(true))
         {
             return false;
         }
@@ -210,6 +212,15 @@ unsafe fn caption_hit(window: HWND, point: POINT, timeout: u32) -> Option<bool> 
     )
     .0 != 0;
     delivered.then_some(hit == HTCAPTION as usize)
+}
+
+unsafe fn caption_target_hit(window: HWND, point: POINT, timeout: u32) -> Option<bool> {
+    let native = caption_hit(window, point, timeout);
+    if native == Some(true) || custom_caption_hit(window, point) {
+        Some(true)
+    } else {
+        native
+    }
 }
 
 #[cfg(test)]

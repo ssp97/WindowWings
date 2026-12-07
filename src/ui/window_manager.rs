@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
+    DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -28,10 +29,13 @@ pub const PLACEMENT_TIMER: usize = 3;
 const MAX_ATTEMPTS: u8 = 3;
 const TAURI_WINDOW_CLASS: &str = "Tauri Window";
 
-fn uses_zone_caption_mode(class_name: &str) -> bool {
+fn uses_zone_caption_preemption(class_name: &str) -> bool {
     class_name == TAURI_WINDOW_CLASS
-        || class_name.starts_with("Chrome_WidgetWin_")
         || (class_name.starts_with("Qt") && class_name.contains("QWindow"))
+}
+
+fn uses_zone_caption_mode(class_name: &str) -> bool {
+    uses_zone_caption_preemption(class_name) || class_name.starts_with("Chrome_WidgetWin_")
 }
 
 fn needs_unmaximized_zone_resize(caption: bool, class_name: &str) -> bool {
@@ -345,8 +349,11 @@ fn caption_target(state: &AppState, hwnd: HWND) -> Option<(WindowInfo, usize, Pi
     if !state.active {
         return None;
     }
-    let info = WindowInfo::read(hwnd)
-        .filter(|info| info.caption && info.maximize_box && !info.owned && !info.maximized)?;
+    let info = WindowInfo::read(hwnd)?;
+    let has_caption_target = info.caption || uses_zone_caption_preemption(&info.class_name());
+    if !has_caption_target || !info.maximize_box || info.owned || info.maximized {
+        return None;
+    }
     let index = monitor_for_rect(&state.monitors, info.visible);
     let monitor = &state.monitors[index];
     if !monitor.enabled || state.layout_by_id(&monitor.layout_id).zones.len() <= 1 {
@@ -358,6 +365,56 @@ fn caption_target(state: &AppState, hwnd: HWND) -> Option<(WindowInfo, usize, Pi
         monitor.work_rect
     };
     Some((info, index, closest_zone(state, index, prior)?))
+}
+
+fn in_custom_caption_band(
+    visible: PixelRect,
+    point: POINT,
+    caption_height: i32,
+    left_guard: i32,
+    right_guard: i32,
+) -> bool {
+    point.x >= visible.left + left_guard
+        && point.x < visible.right - right_guard
+        && point.y >= visible.top
+        && point.y < visible.top + caption_height
+}
+
+pub(super) fn custom_caption_hit(hwnd: HWND, point: POINT) -> bool {
+    let Some(info) = WindowInfo::read(hwnd) else {
+        return false;
+    };
+    if info.owned || info.maximized || !uses_zone_caption_preemption(&info.class_name()) {
+        return false;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let scale = |metric| unsafe { GetSystemMetricsForDpi(metric, dpi) };
+    let frame = scale(SM_CYSIZEFRAME) + scale(SM_CXPADDEDBORDER);
+    let standard_height = scale(SM_CYCAPTION) + frame * 2;
+    let caption_buttons = dwm_attribute::<RECT>(hwnd, DWMWA_CAPTION_BUTTON_BOUNDS).map(from_rect);
+    let button_height = caption_buttons
+        .filter(|rect| rect.height() > 0)
+        .map(|rect| rect.height())
+        .unwrap_or(0);
+    let button_width = caption_buttons
+        .filter(|rect| rect.width() > 0)
+        .map(|rect| rect.width())
+        .unwrap_or_else(|| {
+            3 * (scale(SM_CXSIZE) + scale(SM_CXSIZEFRAME) + scale(SM_CXPADDEDBORDER))
+        });
+    // Custom title bars commonly extend a few DIPs beyond DWM's button box.
+    let titlebar_margin = 8 * dpi as i32 / 96;
+    let caption_height = standard_height
+        .max(button_height + titlebar_margin)
+        .clamp(24 * dpi as i32 / 96, 48 * dpi as i32 / 96);
+    let left_guard = scale(SM_CXSIZE) + scale(SM_CXSIZEFRAME) + scale(SM_CXPADDEDBORDER);
+    in_custom_caption_band(
+        info.visible,
+        point,
+        caption_height,
+        left_guard,
+        button_width,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1180,8 +1237,8 @@ impl Drop for WindowManager {
 #[cfg(test)]
 mod tests {
     use super::{
-        directional_score, needs_unmaximized_zone_resize, uses_zone_caption_mode, Direction,
-        PixelRect,
+        directional_score, in_custom_caption_band, needs_unmaximized_zone_resize,
+        uses_zone_caption_mode, uses_zone_caption_preemption, Direction, PixelRect, POINT,
     };
 
     #[test]
@@ -1200,6 +1257,42 @@ mod tests {
         assert!(!needs_unmaximized_zone_resize(
             true,
             "WindowsForms10.Window.8.app.0.141b42a_r7_ad1"
+        ));
+    }
+
+    #[test]
+    fn custom_caption_preemption_avoids_window_controls() {
+        assert!(uses_zone_caption_preemption("Tauri Window"));
+        assert!(uses_zone_caption_preemption("Qt51511QWindowIcon"));
+        assert!(!uses_zone_caption_preemption("Chrome_WidgetWin_1"));
+        let visible = PixelRect::new(605, 210, 1605, 871);
+        assert!(in_custom_caption_band(
+            visible,
+            POINT { x: 805, y: 225 },
+            32,
+            36,
+            146
+        ));
+        assert!(!in_custom_caption_band(
+            visible,
+            POINT { x: 620, y: 225 },
+            32,
+            36,
+            146
+        ));
+        assert!(!in_custom_caption_band(
+            visible,
+            POINT { x: 1500, y: 225 },
+            32,
+            36,
+            146
+        ));
+        assert!(!in_custom_caption_band(
+            visible,
+            POINT { x: 805, y: 250 },
+            32,
+            36,
+            146
         ));
     }
 
