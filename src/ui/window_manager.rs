@@ -4,10 +4,14 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
     DWMWINDOWATTRIBUTE,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -28,7 +32,40 @@ pub const DRAG_TIMER: usize = 1;
 pub const PLACEMENT_TIMER: usize = 3;
 const MAX_ATTEMPTS: u8 = 3;
 const TAURI_WINDOW_CLASS: &str = "Tauri Window";
-const PHOTOSHOP_WINDOW_CLASS: &str = "Photoshop";
+const ADOBE_WINDOW_CLASSES: &[&str] = &[
+    "AfterFX",
+    "Animate",
+    "Audition",
+    "Bridge",
+    "Character Animator",
+    "Dreamweaver",
+    "Illustrator",
+    "InCopy",
+    "InDesign",
+    "Lightroom",
+    "Media Encoder",
+    "Photoshop",
+    "Prelude",
+    "Premiere Pro",
+];
+
+const ADOBE_EXECUTABLES: &[&str] = &[
+    "\\acrobat.exe",
+    "\\acrord32.exe",
+    "\\afterfx.exe",
+    "\\animate.exe",
+    "\\audition.exe",
+    "\\character animator.exe",
+    "\\dreamweaver.exe",
+    "\\illustrator.exe",
+    "\\incopy.exe",
+    "\\indesign.exe",
+    "\\lightroom.exe",
+    "\\lightroomclassic.exe",
+    "\\media encoder.exe",
+    "\\photoshop.exe",
+    "\\prelude.exe",
+];
 
 fn uses_zone_caption_preemption(class_name: &str) -> bool {
     class_name == TAURI_WINDOW_CLASS
@@ -36,13 +73,52 @@ fn uses_zone_caption_preemption(class_name: &str) -> bool {
 }
 
 fn uses_zone_caption_mode(class_name: &str) -> bool {
-    uses_zone_caption_preemption(class_name)
-        || class_name == PHOTOSHOP_WINDOW_CLASS
-        || class_name.starts_with("Chrome_WidgetWin_")
+    uses_zone_caption_preemption(class_name) || class_name.starts_with("Chrome_WidgetWin_")
 }
 
-fn needs_unmaximized_zone_resize(caption: bool, class_name: &str) -> bool {
-    !caption || uses_zone_caption_mode(class_name)
+fn is_adobe_window_class(class_name: &str) -> bool {
+    ADOBE_WINDOW_CLASSES
+        .iter()
+        .any(|known| class_name.eq_ignore_ascii_case(known))
+        || class_name
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Acrobat"))
+}
+
+fn is_adobe_executable_path(path: &str) -> bool {
+    let path = path.replace('/', "\\").to_ascii_lowercase();
+    path.contains("\\adobe\\")
+        || path.contains("\\adobe_")
+        || ADOBE_EXECUTABLES
+            .iter()
+            .any(|executable| path.ends_with(executable))
+}
+
+fn process_image_path(process_id: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+        let mut path = vec![0u16; 32_768];
+        let mut length = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(String::from_utf16_lossy(&path[..length as usize]))
+    }
+}
+
+fn class_uses_zone_relayout(caption: bool, class_name: &str) -> bool {
+    !caption || uses_zone_caption_mode(class_name) || is_adobe_window_class(class_name)
+}
+
+fn needs_unmaximized_zone_resize(info: WindowInfo) -> bool {
+    let class_name = info.class_name();
+    class_uses_zone_relayout(info.caption, &class_name)
+        || process_image_path(info.process).is_some_and(|path| is_adobe_executable_path(&path))
 }
 
 thread_local! {
@@ -815,10 +891,9 @@ impl WindowManager {
             return;
         }
         if let Some((info, index, target)) = caption_target(state, hwnd) {
-            // Tauri, Chromium, Qt, and Photoshop derive layout from the monitor
-            // when maximized, or reset bounds during frame relayout.
-            let class = info.class_name();
-            let mode = if uses_zone_caption_mode(&class) {
+            // Web, Qt, Chromium, and Adobe apps can derive layout from the
+            // monitor when maximized, or reset bounds during frame relayout.
+            let mode = if needs_unmaximized_zone_resize(info) {
                 Mode::Caption
             } else {
                 Mode::Maximized
@@ -1124,11 +1199,10 @@ impl WindowManager {
         if let Some(target) = target {
             // Web, Qt, or custom-frame title bars can initiate native maximize
             // inside the client area. Restore a normal frame before resizing.
-            if let Some(restore) = (mode == Mode::Maximized
-                && needs_unmaximized_zone_resize(info.caption, &info.class_name()))
-            .then(|| normal_placement(info, monitor))
-            .flatten()
-            .filter(|_| info.set_caption_state(info.outer_for(target), false))
+            if let Some(restore) = (mode == Mode::Maximized && needs_unmaximized_zone_resize(info))
+                .then(|| normal_placement(info, monitor))
+                .flatten()
+                .filter(|_| info.set_caption_state(info.outer_for(target), false))
             {
                 let original = WindowInfo {
                     outer: restore,
@@ -1240,28 +1314,42 @@ impl Drop for WindowManager {
 #[cfg(test)]
 mod tests {
     use super::{
-        directional_score, in_custom_caption_band, needs_unmaximized_zone_resize,
-        uses_zone_caption_mode, uses_zone_caption_preemption, Direction, PixelRect, POINT,
+        class_uses_zone_relayout, directional_score, in_custom_caption_band,
+        is_adobe_executable_path, is_adobe_window_class, uses_zone_caption_mode,
+        uses_zone_caption_preemption, Direction, PixelRect, POINT,
     };
 
     #[test]
-    fn web_qt_and_captionless_windows_use_zone_resize() {
+    fn web_qt_adobe_and_captionless_windows_use_zone_resize() {
         assert!(uses_zone_caption_mode("Tauri Window"));
         assert!(uses_zone_caption_mode("Chrome_WidgetWin_1"));
         assert!(uses_zone_caption_mode("Qt51511QWindowIcon"));
         assert!(uses_zone_caption_mode("Qt652QWindowIcon"));
-        assert!(uses_zone_caption_mode("Photoshop"));
         assert!(!uses_zone_caption_mode("QWidget"));
         assert!(!uses_zone_caption_mode("ApplicationFrameWindow"));
-        assert!(needs_unmaximized_zone_resize(
+        assert!(class_uses_zone_relayout(
             false,
             "WindowsForms10.Window.8.app.0.141b42a_r7_ad1"
         ));
-        assert!(needs_unmaximized_zone_resize(true, "Tauri Window"));
-        assert!(!needs_unmaximized_zone_resize(
+        assert!(class_uses_zone_relayout(true, "Tauri Window"));
+        assert!(class_uses_zone_relayout(true, "Photoshop"));
+        assert!(class_uses_zone_relayout(true, "Illustrator"));
+        assert!(class_uses_zone_relayout(true, "AcrobatSDIWindow"));
+        assert!(!class_uses_zone_relayout(
             true,
             "WindowsForms10.Window.8.app.0.141b42a_r7_ad1"
         ));
+        assert!(is_adobe_window_class("AfterFX"));
+        assert!(is_adobe_window_class("Premiere Pro"));
+        assert!(!is_adobe_window_class("QWidget"));
+        assert!(is_adobe_executable_path(
+            r"C:\Program Files\Adobe\Adobe Premiere Pro\Adobe Premiere Pro.exe"
+        ));
+        assert!(is_adobe_executable_path(
+            r"C:\App\Adobe_Photoshop_CC_(64Bit)_\Photoshop.exe"
+        ));
+        assert!(is_adobe_executable_path(r"C:\Tools\AfterFX.exe"));
+        assert!(!is_adobe_executable_path(r"C:\Tools\notepad.exe"));
     }
 
     #[test]
