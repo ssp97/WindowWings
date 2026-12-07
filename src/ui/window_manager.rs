@@ -34,6 +34,10 @@ fn uses_zone_caption_mode(class_name: &str) -> bool {
         || (class_name.starts_with("Qt") && class_name.contains("QWindow"))
 }
 
+fn needs_unmaximized_zone_resize(caption: bool, class_name: &str) -> bool {
+    !caption || uses_zone_caption_mode(class_name)
+}
+
 thread_local! {
     static EVENT_HOST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
@@ -555,7 +559,7 @@ impl Restricted {
             && match self.mode {
                 Mode::Maximized => info.maximized && info.caption,
                 Mode::Fullscreen => !info.caption,
-                Mode::Caption => !info.maximized && info.caption,
+                Mode::Caption => !info.maximized,
             }
     }
 
@@ -968,14 +972,12 @@ impl WindowManager {
         let fullscreen = info.is_borderless_fullscreen(monitor.full_rect);
 
         if let Some(mut entry) = self.restricted.remove(&hwnd.0) {
-            // A web or Qt title bar can toggle native maximize from inside the
-            // client area without going through the caption mouse hook.
+            // Web, Qt, or custom-frame title bars can toggle native maximize
+            // without going through the caption mouse hook.
             if entry.mode == Mode::Caption
                 && info.maximized
-                && info.caption
                 && entry.original.thread == info.thread
                 && entry.original.process == info.process
-                && uses_zone_caption_mode(&info.class_name())
                 && entry
                     .caption_restore
                     .is_some_and(|rect| info.set_caption_state(rect, false))
@@ -1020,7 +1022,7 @@ impl WindowManager {
 
         let mode = if fullscreen {
             Mode::Fullscreen
-        } else if info.maximized && info.caption && !info.owned {
+        } else if info.maximized && !info.owned {
             Mode::Maximized
         } else {
             return;
@@ -1060,10 +1062,10 @@ impl WindowManager {
             return;
         }
         if let Some(target) = target {
-            // A web or Qt drag region can initiate native maximize inside the
-            // client area. Get back to a normal client area before resizing.
+            // Web, Qt, or custom-frame title bars can initiate native maximize
+            // inside the client area. Restore a normal frame before resizing.
             if let Some(restore) = (mode == Mode::Maximized
-                && uses_zone_caption_mode(&info.class_name()))
+                && needs_unmaximized_zone_resize(info.caption, &info.class_name()))
             .then(|| normal_placement(info, monitor))
             .flatten()
             .filter(|_| info.set_caption_state(info.outer_for(target), false))
@@ -1177,16 +1179,28 @@ impl Drop for WindowManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{directional_score, uses_zone_caption_mode, Direction, PixelRect};
+    use super::{
+        directional_score, needs_unmaximized_zone_resize, uses_zone_caption_mode, Direction,
+        PixelRect,
+    };
 
     #[test]
-    fn web_and_qt_windows_use_zone_caption_mode() {
+    fn web_qt_and_captionless_windows_use_zone_resize() {
         assert!(uses_zone_caption_mode("Tauri Window"));
         assert!(uses_zone_caption_mode("Chrome_WidgetWin_1"));
         assert!(uses_zone_caption_mode("Qt51511QWindowIcon"));
         assert!(uses_zone_caption_mode("Qt652QWindowIcon"));
         assert!(!uses_zone_caption_mode("QWidget"));
         assert!(!uses_zone_caption_mode("ApplicationFrameWindow"));
+        assert!(needs_unmaximized_zone_resize(
+            false,
+            "WindowsForms10.Window.8.app.0.141b42a_r7_ad1"
+        ));
+        assert!(needs_unmaximized_zone_resize(true, "Tauri Window"));
+        assert!(!needs_unmaximized_zone_resize(
+            true,
+            "WindowsForms10.Window.8.app.0.141b42a_r7_ad1"
+        ));
     }
 
     #[test]
