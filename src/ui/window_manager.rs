@@ -28,6 +28,12 @@ pub const PLACEMENT_TIMER: usize = 3;
 const MAX_ATTEMPTS: u8 = 3;
 const TAURI_WINDOW_CLASS: &str = "Tauri Window";
 
+fn uses_zone_caption_mode(class_name: &str) -> bool {
+    class_name == TAURI_WINDOW_CLASS
+        || class_name.starts_with("Chrome_WidgetWin_")
+        || (class_name.starts_with("Qt") && class_name.contains("QWindow"))
+}
+
 thread_local! {
     static EVENT_HOST: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
@@ -745,10 +751,10 @@ impl WindowManager {
             return;
         }
         if let Some((info, index, target)) = caption_target(state, hwnd) {
-            // Tauri can derive the client area from the monitor when maximized.
-            // Chromium can also reset the bounds during a later frame relayout.
+            // Tauri, Chromium, and Qt can derive the client area from the
+            // monitor when maximized, or reset bounds during frame relayout.
             let class = info.class_name();
-            let mode = if class == TAURI_WINDOW_CLASS || class.starts_with("Chrome_WidgetWin_") {
+            let mode = if uses_zone_caption_mode(&class) {
                 Mode::Caption
             } else {
                 Mode::Maximized
@@ -962,14 +968,14 @@ impl WindowManager {
         let fullscreen = info.is_borderless_fullscreen(monitor.full_rect);
 
         if let Some(mut entry) = self.restricted.remove(&hwnd.0) {
-            // A web title bar can toggle native maximize from inside the client
-            // area without going through the caption mouse hook.
+            // A web or Qt title bar can toggle native maximize from inside the
+            // client area without going through the caption mouse hook.
             if entry.mode == Mode::Caption
                 && info.maximized
                 && info.caption
                 && entry.original.thread == info.thread
                 && entry.original.process == info.process
-                && info.class_name() == TAURI_WINDOW_CLASS
+                && uses_zone_caption_mode(&info.class_name())
                 && entry
                     .caption_restore
                     .is_some_and(|rect| info.set_caption_state(rect, false))
@@ -1054,13 +1060,13 @@ impl WindowManager {
             return;
         }
         if let Some(target) = target {
-            // A Tauri drag region can initiate native maximize in the WebView.
-            // Get back to a normal client area before applying the zone bounds.
+            // A web or Qt drag region can initiate native maximize inside the
+            // client area. Get back to a normal client area before resizing.
             if let Some(restore) = (mode == Mode::Maximized
-                && info.class_name() == TAURI_WINDOW_CLASS)
-                .then(|| normal_placement(info, monitor))
-                .flatten()
-                .filter(|_| info.set_caption_state(info.outer_for(target), false))
+                && uses_zone_caption_mode(&info.class_name()))
+            .then(|| normal_placement(info, monitor))
+            .flatten()
+            .filter(|_| info.set_caption_state(info.outer_for(target), false))
             {
                 let original = WindowInfo {
                     outer: restore,
@@ -1171,7 +1177,17 @@ impl Drop for WindowManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{directional_score, Direction, PixelRect};
+    use super::{directional_score, uses_zone_caption_mode, Direction, PixelRect};
+
+    #[test]
+    fn web_and_qt_windows_use_zone_caption_mode() {
+        assert!(uses_zone_caption_mode("Tauri Window"));
+        assert!(uses_zone_caption_mode("Chrome_WidgetWin_1"));
+        assert!(uses_zone_caption_mode("Qt51511QWindowIcon"));
+        assert!(uses_zone_caption_mode("Qt652QWindowIcon"));
+        assert!(!uses_zone_caption_mode("QWidget"));
+        assert!(!uses_zone_caption_mode("ApplicationFrameWindow"));
+    }
 
     #[test]
     fn direction_favors_aligned_zones_across_negative_display_coordinates() {
